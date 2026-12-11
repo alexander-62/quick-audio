@@ -52,18 +52,18 @@ The settings page stays inside the panel, with its own scrollbar and a Back butt
 Changing a system default does not override devices explicitly selected by individual apps.
 Some apps apply the change only when a recording/playback session is restarted.
 
-## Play on two speakers
+## Play on several speakers
 
-In a source build, connect both speakers in Windows. Open **Win + A**, choose the
-primary output, and choose the other device under **Second speaker**. Choose **Off**
-to stop mirroring. The mode lasts for the current agent session. If the primary
-output changes or the second speaker disconnects, select the second speaker again.
+In a source build, connect the speakers in Windows. Open **Win + A** and check
+each device you want under **Output devices**. Uncheck a device to stop playback
+on it. To switch between speakers, check the new one, then uncheck the old one.
+QuickAudio keeps at least one output selected. Additional selections last for the
+current agent session and are cleared for a device if it disconnects.
 
-Both speakers can be Bluetooth if Windows and the adapter can stream to both at
-once. Digital buffering limits drift, and the sound from the speakers can still
-have a noticeable offset, especially with Bluetooth. QuickAudio mirrors the shared
-audio mix of the primary output. If an app plays to its own selected output,
-route it through the primary output to include it in the mix.
+Windows needs one default output for its shared audio mix. QuickAudio moves that
+default to a remaining device if you uncheck it. Bluetooth can play on as many
+selected devices as Windows and the adapter can stream to at once. The delay can
+vary by speaker. Apps with their own explicit output follow that setting.
 
 ## Requirements and compatibility
 

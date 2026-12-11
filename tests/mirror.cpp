@@ -29,8 +29,10 @@ int main() {
         Require(queue.Size()==0,"queue drained");
 
         qa::AudioMirror mirror;
-        Require(mirror.Start(L"same",L"same")==E_INVALIDARG,"identical endpoints must be rejected");
-        Require(mirror.Start(L"",L"secondary")==E_INVALIDARG,"missing source must be rejected");
+        Require(mirror.SetTargets(L"same",{L"other",L"same"})==E_INVALIDARG,"source must not be a target");
+        Require(mirror.SetTargets(L"",{L"speaker"})==E_INVALIDARG,"missing source must be rejected");
+        Require(mirror.SetTargets(L"source",{L"",L"speaker"})==E_INVALIDARG,"empty target must be rejected");
+        Require(mirror.SetTargets(L"",{})==S_OK && mirror.Snapshot().empty(),"empty selection stops all copied streams");
         std::cout<<"Mirror queue and endpoint validation: PASS\n";
         return 0;
     }catch(std::exception const& error){

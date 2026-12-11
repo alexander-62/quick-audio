@@ -4,7 +4,9 @@
 #include <mmdeviceapi.h>
 #include <winrt/base.h>
 #include <algorithm>
-#include <atomic>
+#include <map>
+#include <mutex>
+#include <set>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -65,9 +67,19 @@ public:
 };
 
 class AudioMirror {
+public:
+    using Targets = std::set<std::wstring>;
+    using Results = std::map<std::wstring,HRESULT>;
+    static constexpr HRESULT Pending=HRESULT_FROM_WIN32(ERROR_IO_PENDING);
+
+private:
     winrt::handle stop_{CreateEventW(nullptr,TRUE,FALSE,nullptr)};
+    winrt::handle updated_{CreateEventW(nullptr,FALSE,FALSE,nullptr)};
     winrt::handle changed_{CreateEventW(nullptr,FALSE,FALSE,nullptr)};
-    std::atomic<HRESULT> result_{S_FALSE};
+    mutable std::mutex mutex_;
+    Results results_;
+    HRESULT workerError_=S_OK;
+    std::wstring source_;
     std::thread worker_;
 
     static winrt::com_ptr<IAudioClient> Open(IMMDeviceEnumerator& devices,std::wstring const& id) {
@@ -85,17 +97,114 @@ class AudioMirror {
         return client;
     }
 
-    void Report(HRESULT result) {
-        result_.store(result);
+    class Output {
+        winrt::com_ptr<IAudioClient> client_;
+        winrt::com_ptr<IAudioRenderClient> render_;
+        winrt::com_ptr<IAudioClockAdjustment> clock_;
+        std::unique_ptr<MirrorQueue> queue_;
+        UINT32 rate_, renderTarget_=0, queueTarget_=0;
+        bool primed_=false;
+        ULONGLONG firstPacket_=0, nextAdjustment_=0;
+        float bufferAverage_=0;
+
+    public:
+        Output(IMMDeviceEnumerator& devices,std::wstring const& id,HANDLE writable,WAVEFORMATEX& format)
+            :rate_(format.nSamplesPerSec){
+            auto openMediaOutput=[&]{
+                auto client=Open(devices,id);
+                if(auto media=client.try_as<IAudioClient2>()){
+                    AudioClientProperties properties{sizeof(AudioClientProperties),FALSE,AudioCategory_Media,AUDCLNT_STREAMOPTIONS_NONE};
+                    winrt::check_hresult(media->SetClientProperties(&properties));
+                }
+                return client;
+            };
+            constexpr DWORD flags=AUDCLNT_STREAMFLAGS_EVENTCALLBACK|AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM|
+                AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY|AUDCLNT_STREAMFLAGS_NOPERSIST;
+            client_=openMediaOutput();
+            auto result=client_->Initialize(AUDCLNT_SHAREMODE_SHARED,flags|AUDCLNT_STREAMFLAGS_RATEADJUST,0,0,&format,nullptr);
+            if(SUCCEEDED(result)){
+                client_->GetService(__uuidof(IAudioClockAdjustment),clock_.put_void());
+            }else{
+                // Some audio engines reject rate adjustment together with format conversion.
+                client_=openMediaOutput();
+                winrt::check_hresult(client_->Initialize(AUDCLNT_SHAREMODE_SHARED,flags,0,0,&format,nullptr));
+            }
+            winrt::check_hresult(client_->SetEventHandle(writable));
+            winrt::check_hresult(client_->GetService(__uuidof(IAudioRenderClient),render_.put_void()));
+            UINT32 capacity=0;
+            winrt::check_hresult(client_->GetBufferSize(&capacity));
+            if(!capacity)winrt::throw_hresult(E_UNEXPECTED);
+            REFERENCE_TIME enginePeriod=0;
+            winrt::check_hresult(client_->GetDevicePeriod(&enginePeriod,nullptr));
+            auto period=std::clamp<UINT32>(static_cast<UINT32>((enginePeriod*rate_+9999999)/10000000),1,capacity);
+            renderTarget_=std::min(capacity,period*2);
+            queueTarget_=std::max(rate_/50,period);
+            queue_=std::make_unique<MirrorQueue>(std::max(rate_/4,queueTarget_*3),format.nBlockAlign);
+            bufferAverage_=static_cast<float>(queueTarget_);
+            nextAdjustment_=GetTickCount64()+125;
+            BYTE* initial=nullptr;
+            winrt::check_hresult(render_->GetBuffer(period,&initial));
+            winrt::check_hresult(render_->ReleaseBuffer(period,AUDCLNT_BUFFERFLAGS_SILENT));
+            winrt::check_hresult(client_->Start());
+        }
+        ~Output(){ client_->Stop(); }
+
+        void Receive(BYTE const* data,UINT32 frames,DWORD flags,ULONGLONG now){
+            if(flags&AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY){
+                queue_->Discard(queue_->Size());
+                primed_=false;
+            }
+            if(!primed_ && !queue_->Size())firstPacket_=now;
+            queue_->Write(flags&AUDCLNT_BUFFERFLAGS_SILENT?nullptr:data,frames);
+        }
+
+        void Fill(ULONGLONG now){
+            UINT32 padding=0;
+            winrt::check_hresult(client_->GetCurrentPadding(&padding));
+            if(padding>=renderTarget_)return;
+            auto frames=renderTarget_-padding;
+            if(!primed_ && queue_->Size() && (queue_->Size()>=queueTarget_ || now-firstPacket_>=60))primed_=true;
+            if(queue_->Size()>2*queueTarget_+frames)queue_->Discard(queue_->Size()-queueTarget_-frames);
+            if(clock_ && primed_){
+                bufferAverage_=0.98f*bufferAverage_+0.02f*static_cast<float>(queue_->Size());
+                if(now>=nextAdjustment_){
+                    auto offset=(bufferAverage_-static_cast<float>(queueTarget_)-frames)/rate_;
+                    auto correction=std::clamp(offset*0.15f,-0.005f,0.005f);
+                    if(FAILED(clock_->SetSampleRate(rate_*(1.0f+correction))))clock_=nullptr;
+                    nextAdjustment_=now+125;
+                }
+            }
+            BYTE* dst=nullptr;
+            winrt::check_hresult(render_->GetBuffer(frames,&dst));
+            auto copied=primed_?queue_->Read(dst,frames):0;
+            winrt::check_hresult(render_->ReleaseBuffer(frames,copied?0:AUDCLNT_BUFFERFLAGS_SILENT));
+            if(primed_ && copied<frames){
+                primed_=false;
+                bufferAverage_=static_cast<float>(queueTarget_);
+            }
+        }
+    };
+
+    void Report(std::wstring const& id,HRESULT result){
+        std::lock_guard lock(mutex_);
+        if(auto it=results_.find(id);it!=results_.end()){
+            it->second=result;
+            SetEvent(changed_.get());
+        }
+    }
+    void ReportFailure(HRESULT result){
+        std::lock_guard lock(mutex_);
+        workerError_=result;
+        for(auto& entry:results_)entry.second=result;
         SetEvent(changed_.get());
     }
 
-    void Stream(std::wstring const& source,std::wstring const& target) {
+    void Stream(std::wstring const& source){
         winrt::handle captured{CreateEventW(nullptr,FALSE,FALSE,nullptr)};
         winrt::check_bool(static_cast<bool>(captured));
+        // All renderer clients can wake the same worker. Padding determines which ones need data.
         winrt::handle writable{CreateEventW(nullptr,FALSE,FALSE,nullptr)};
         winrt::check_bool(static_cast<bool>(writable));
-
         winrt::com_ptr<IMMDeviceEnumerator> devices;
         winrt::check_hresult(CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_ALL,
             __uuidof(IMMDeviceEnumerator),devices.put_void()));
@@ -103,69 +212,35 @@ class AudioMirror {
         WAVEFORMATEX* rawFormat=nullptr;
         winrt::check_hresult(input->GetMixFormat(&rawFormat));
         std::unique_ptr<WAVEFORMATEX,decltype(&CoTaskMemFree)> format(rawFormat,&CoTaskMemFree);
-        auto rate=static_cast<UINT32>(format->nSamplesPerSec);
-        auto frameBytes=format->nBlockAlign;
-        if(!rate || !frameBytes)winrt::throw_hresult(AUDCLNT_E_UNSUPPORTED_FORMAT);
-
-        constexpr DWORD eventMode=AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
-        winrt::check_hresult(input->Initialize(AUDCLNT_SHAREMODE_SHARED,eventMode|AUDCLNT_STREAMFLAGS_LOOPBACK,
-            0,0,format.get(),nullptr));
+        if(!format->nSamplesPerSec || !format->nBlockAlign)winrt::throw_hresult(AUDCLNT_E_UNSUPPORTED_FORMAT);
+        winrt::check_hresult(input->Initialize(AUDCLNT_SHAREMODE_SHARED,
+            AUDCLNT_STREAMFLAGS_EVENTCALLBACK|AUDCLNT_STREAMFLAGS_LOOPBACK,0,0,format.get(),nullptr));
         winrt::check_hresult(input->SetEventHandle(captured.get()));
         winrt::com_ptr<IAudioCaptureClient> capture;
         winrt::check_hresult(input->GetService(__uuidof(IAudioCaptureClient),capture.put_void()));
-
-        auto openMediaOutput=[&]{
-            auto client=Open(*devices.get(),target);
-            if(auto media=client.try_as<IAudioClient2>()){
-                AudioClientProperties properties{sizeof(AudioClientProperties),FALSE,AudioCategory_Media,AUDCLNT_STREAMOPTIONS_NONE};
-                winrt::check_hresult(media->SetClientProperties(&properties));
-            }
-            return client;
-        };
-        auto output=openMediaOutput();
-        constexpr DWORD renderFlags=eventMode|AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM|
-            AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY|AUDCLNT_STREAMFLAGS_NOPERSIST;
-        auto openResult=output->Initialize(AUDCLNT_SHAREMODE_SHARED,renderFlags|AUDCLNT_STREAMFLAGS_RATEADJUST,
-            0,0,format.get(),nullptr);
-        winrt::com_ptr<IAudioClockAdjustment> clock;
-        if(SUCCEEDED(openResult)){
-            output->GetService(__uuidof(IAudioClockAdjustment),clock.put_void());
-        }else{
-            // Some audio engines reject rate adjustment together with format conversion.
-            output=openMediaOutput();
-            winrt::check_hresult(output->Initialize(AUDCLNT_SHAREMODE_SHARED,renderFlags,0,0,format.get(),nullptr));
-        }
-        winrt::check_hresult(output->SetEventHandle(writable.get()));
-        winrt::com_ptr<IAudioRenderClient> render;
-        winrt::check_hresult(output->GetService(__uuidof(IAudioRenderClient),render.put_void()));
-        UINT32 capacity=0;
-        winrt::check_hresult(output->GetBufferSize(&capacity));
-        if(!capacity)winrt::throw_hresult(E_UNEXPECTED);
-        REFERENCE_TIME enginePeriod=0;
-        winrt::check_hresult(output->GetDevicePeriod(&enginePeriod,nullptr));
-        auto periodFrames=std::clamp<UINT32>(static_cast<UINT32>((enginePeriod*rate+9999999)/10000000),1,capacity);
-        auto queueTarget=std::max(rate/50,periodFrames);
-        MirrorQueue queue(std::max(rate/4,queueTarget*3),frameBytes);
-
-        BYTE* initial=nullptr;
-        winrt::check_hresult(render->GetBuffer(periodFrames,&initial));
-        winrt::check_hresult(render->ReleaseBuffer(periodFrames,AUDCLNT_BUFFERFLAGS_SILENT));
-        if(WaitForSingleObject(stop_.get(),0)==WAIT_OBJECT_0)return;
         winrt::check_hresult(input->Start());
-        winrt::check_hresult(output->Start());
-        Report(S_OK);
 
-        HANDLE events[]{stop_.get(),captured.get(),writable.get()};
-        bool primed=false;
-        ULONGLONG firstPacket=0;
-        auto nextAdjustment=GetTickCount64()+125;
-        auto bufferAverage=static_cast<float>(queueTarget);
+        std::map<std::wstring,std::unique_ptr<Output>> outputs;
+        auto sync=[&]{
+            auto desired=Snapshot();
+            std::erase_if(outputs,[&](auto const& entry){return !desired.contains(entry.first);});
+            for(auto const& [id,result]:desired){
+                if(result!=Pending)continue;
+                if(outputs.contains(id)){Report(id,S_OK);continue;}
+                if(WaitForSingleObject(stop_.get(),0)==WAIT_OBJECT_0)return;
+                try{
+                    outputs.emplace(id,std::make_unique<Output>(*devices.get(),id,writable.get(),*format));
+                    Report(id,S_OK);
+                }catch(...){Report(id,winrt::to_hresult());}
+            }
+        };
+        HANDLE events[]{stop_.get(),updated_.get(),captured.get(),writable.get()};
         for(;;){
-            auto ready=WaitForMultipleObjects(3,events,FALSE,250);
+            auto ready=WaitForMultipleObjects(4,events,FALSE,250);
             if(ready==WAIT_OBJECT_0)break;
             if(ready==WAIT_FAILED)winrt::throw_last_error();
+            if(ready==WAIT_OBJECT_0+1)sync();
 
-            // Drain capture before servicing render, including when both events are signalled.
             UINT32 packet=0;
             winrt::check_hresult(capture->GetNextPacketSize(&packet));
             while(packet){
@@ -175,82 +250,76 @@ class AudioMirror {
                 DWORD flags=0;
                 winrt::check_hresult(capture->GetBuffer(&data,&frames,&flags,nullptr,nullptr));
                 if(!frames)break;
-                if(flags&AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY){
-                    queue.Discard(queue.Size());
-                    primed=false;
-                }
-                if(!primed && !queue.Size())firstPacket=GetTickCount64();
-                queue.Write(flags&AUDCLNT_BUFFERFLAGS_SILENT?nullptr:data,frames);
+                auto now=GetTickCount64();
+                for(auto& entry:outputs)entry.second->Receive(data,frames,flags,now);
                 winrt::check_hresult(capture->ReleaseBuffer(frames));
                 winrt::check_hresult(capture->GetNextPacketSize(&packet));
             }
-
-            UINT32 padding=0;
-            winrt::check_hresult(output->GetCurrentPadding(&padding));
-            auto renderTarget=std::min(capacity,periodFrames*2);
-            if(padding>=renderTarget)continue;
-            auto frames=renderTarget-padding;
             auto now=GetTickCount64();
-            if(!primed && queue.Size() && (queue.Size()>=queueTarget || now-firstPacket>=60))primed=true;
-            if(queue.Size()>2*queueTarget+frames)queue.Discard(queue.Size()-queueTarget-frames);
-            if(clock && primed){
-                bufferAverage=0.98f*bufferAverage+0.02f*static_cast<float>(queue.Size());
-                if(now>=nextAdjustment){
-                    auto offset=(bufferAverage-static_cast<float>(queueTarget)-frames)/rate;
-                    auto correction=std::clamp(offset*0.15f,-0.005f,0.005f);
-                    if(FAILED(clock->SetSampleRate(rate*(1.0f+correction))))clock=nullptr;
-                    nextAdjustment=now+125;
+            for(auto it=outputs.begin();it!=outputs.end();){
+                try{it->second->Fill(now);++it;}
+                catch(...){
+                    Report(it->first,winrt::to_hresult());
+                    it=outputs.erase(it);
                 }
             }
-            BYTE* dst=nullptr;
-            winrt::check_hresult(render->GetBuffer(frames,&dst));
-            auto copied=primed?queue.Read(dst,frames):0;
-            winrt::check_hresult(render->ReleaseBuffer(frames,copied?0:AUDCLNT_BUFFERFLAGS_SILENT));
-            if(primed && copied<frames){
-                primed=false;
-                bufferAverage=static_cast<float>(queueTarget);
-            }
         }
-        output->Stop();
+        outputs.clear();
         input->Stop();
     }
 
 public:
-    static constexpr HRESULT Pending=HRESULT_FROM_WIN32(ERROR_IO_PENDING);
+    ~AudioMirror(){Stop();}
+    HANDLE Changed() const {return changed_.get();}
+    Results Snapshot() const {std::lock_guard lock(mutex_);return results_;}
 
-    ~AudioMirror(){ Stop(); }
-    HANDLE Changed() const { return changed_.get(); }
-    HRESULT Result() const { return result_.load(); }
-
-    HRESULT Start(std::wstring source,std::wstring target) {
-        if(source.empty() || target.empty() || source==target)return E_INVALIDARG;
-        Stop();
-        if(!stop_ || !changed_)return E_OUTOFMEMORY;
-        ResetEvent(stop_.get());
-        result_.store(Pending);
-        try{
-            worker_=std::thread([this,source=std::move(source),target=std::move(target)]{
-                auto hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
-                if(SUCCEEDED(hr)){
-                    try{ Stream(source,target); }
-                    catch(...){ hr=winrt::to_hresult(); }
-                    CoUninitialize();
-                }
-                if(FAILED(hr))Report(hr);
-            });
-        }catch(...){
-            result_.store(winrt::to_hresult());
-            return Result();
+    HRESULT SetTargets(std::wstring const& source,Targets const& targets){
+        if(targets.empty()){
+            Stop();
+            return S_OK;
         }
+        if(source.empty() || targets.contains(source) || targets.contains(L""))return E_INVALIDARG;
+        if(!stop_ || !updated_ || !changed_)return E_OUTOFMEMORY;
+        if(source_!=source)Stop();
+        {
+            std::lock_guard lock(mutex_);
+            if(source_==source && results_.size()==targets.size() &&
+                std::all_of(targets.begin(),targets.end(),[&](auto const& id){return results_.contains(id);}))return S_OK;
+            std::erase_if(results_,[&](auto const& entry){return !targets.contains(entry.first);});
+            for(auto const& id:targets)results_.try_emplace(id,FAILED(workerError_)?workerError_:Pending);
+        }
+        if(!worker_.joinable()){
+            source_=source;
+            ResetEvent(stop_.get());
+            try{
+                worker_=std::thread([this,source]{
+                    auto hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+                    if(SUCCEEDED(hr)){
+                        try{Stream(source);}
+                        catch(...){hr=winrt::to_hresult();}
+                        CoUninitialize();
+                    }
+                    if(FAILED(hr))ReportFailure(hr);
+                });
+            }catch(...){
+                auto hr=winrt::to_hresult();
+                Stop();
+                return hr;
+            }
+        }
+        SetEvent(updated_.get());
         return S_OK;
     }
 
-    void Stop() {
+    void Stop(){
         if(worker_.joinable()){
             SetEvent(stop_.get());
             worker_.join();
         }
-        result_.store(S_FALSE);
+        source_.clear();
+        std::lock_guard lock(mutex_);
+        results_.clear();
+        workerError_=S_OK;
     }
 };
 

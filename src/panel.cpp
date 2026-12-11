@@ -13,6 +13,7 @@
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Windows.UI.Xaml.Automation.h>
+#include <winrt/Windows.UI.Xaml.Automation.Peers.h>
 #include <winrt/Windows.UI.Xaml.Media.h>
 #include <winrt/Windows.UI.Xaml.Input.h>
 #include <winrt/Windows.UI.ViewManagement.h>
@@ -26,6 +27,7 @@ namespace wf=winrt::Windows::Foundation;
 namespace xaml=winrt::Windows::UI::Xaml;
 namespace ctl=winrt::Windows::UI::Xaml::Controls;
 namespace media=winrt::Windows::UI::Xaml::Media;
+namespace peers=winrt::Windows::UI::Xaml::Automation::Peers;
 namespace core=winrt::Windows::UI::Core;
 HMODULE moduleHandle;
 std::atomic<bool> stopping{false};
@@ -41,7 +43,15 @@ media::SolidColorBrush Brush(winrt::Windows::UI::Color c){return media::SolidCol
 void AutoRow(ctl::Grid const& grid){ctl::RowDefinition r;r.Height({1,xaml::GridUnitType::Auto});grid.RowDefinitions().Append(r);}
 void Column(ctl::Grid const& grid,double size,bool star=false){ctl::ColumnDefinition c;c.Width({size,star?xaml::GridUnitType::Star:xaml::GridUnitType::Pixel});grid.ColumnDefinitions().Append(c);}
 ctl::TextBlock Label(std::wstring const& s,double size=14){ctl::TextBlock t;t.Text(s);t.FontSize(size);return t;}
-struct Row {qa::Device device{};ctl::Button button{nullptr};ctl::Border stripe{nullptr};ctl::FontIcon check{nullptr};ctl::TextBlock text{nullptr};};
+struct Row {
+    qa::Device device{};
+    ctl::Control control{nullptr};
+    ctl::CheckBox toggle{nullptr};
+    ctl::Border stripe{nullptr};
+    ctl::FontIcon check{nullptr};
+    ctl::TextBlock connection{nullptr};
+    qa::Playback playback=qa::Playback::Off;
+};
 struct Section {ctl::StackPanel items{nullptr};ctl::ScrollViewer scroll{nullptr};ctl::TextBlock empty{nullptr};std::vector<Row> rows;};
 struct SettingRow {
     qa::Device device{};
@@ -52,16 +62,14 @@ struct SettingRow {
 struct View:std::enable_shared_from_this<View>{
     winrt::weak_ref<ctl::Grid> parent;
     ctl::Border panel{nullptr};ctl::StackPanel content{nullptr},devicesPage{nullptr},settingsPage{nullptr};
-    Section sections[2];ctl::CheckBox sync{nullptr};ctl::TextBlock status{nullptr};ctl::ProgressRing progress{nullptr};
+    Section sections[2];ctl::CheckBox sync{nullptr};ctl::TextBlock status{nullptr},outputFeedback{nullptr};ctl::ProgressRing progress{nullptr};
     ctl::Button settingsButton{nullptr};ctl::ScrollViewer settingsScroll{nullptr};ctl::CheckBox startup{nullptr};ctl::StackPanel settingsItems[2]{nullptr,nullptr};std::vector<SettingRow> settingRows[2];
     ctl::ComboBox language{nullptr};qa::Language builtLanguage=qa::LanguageMode();
-    ctl::ComboBox mirrorPicker{nullptr};ctl::TextBlock mirrorLabel{nullptr};
-    std::vector<std::pair<std::wstring,std::wstring>> mirrorChoices;
-    int confirmedMirror=0;
     ctl::RowDefinition extraRow{nullptr};
     std::vector<std::pair<winrt::weak_ref<xaml::FrameworkElement>,int>> shifted;
     std::vector<std::pair<winrt::weak_ref<xaml::FrameworkElement>,wf::IInspectable>> heights;
     std::shared_ptr<qa::State> latest;
+    unsigned long long outputRequest=0;
     bool updating=false,updatingSettings=false,settingsOpen=false,detached=false;
     std::wstring token;
     void Feedback(bool busy,std::wstring const& error=L""){
@@ -70,6 +78,16 @@ struct View:std::enable_shared_from_this<View>{
         progress.IsActive(busy);progress.Visibility(busy?xaml::Visibility::Visible:xaml::Visibility::Collapsed);
         status.Visibility(error.empty()?xaml::Visibility::Collapsed:xaml::Visibility::Visible);
         if(!error.empty()){ctl::ToolTipService::SetToolTip(status,winrt::box_value(error));xaml::Automation::AutomationProperties::SetName(status,error);}
+        if(outputFeedback){
+            bool announce=!settingsOpen && !error.empty() && outputFeedback.Text()!=winrt::hstring(error);
+            outputFeedback.Text(error);
+            outputFeedback.Visibility(error.empty()?xaml::Visibility::Collapsed:xaml::Visibility::Visible);
+            if(announce && peers::AutomationPeer::ListenerExists(peers::AutomationEvents::LiveRegionChanged)){
+                if(auto peer=peers::FrameworkElementAutomationPeer::CreatePeerForElement(outputFeedback)){
+                    peer.RaiseAutomationEvent(peers::AutomationEvents::LiveRegionChanged);
+                }
+            }
+        }
     }
     bool Request(DWORD kind,DWORD flow,std::wstring const& id,std::wstring const& name=L"",unsigned long long* requestNumber=nullptr){
         auto bus=std::atomic_load(&sharedBus);
@@ -78,59 +96,6 @@ struct View:std::enable_shared_from_this<View>{
             Log(L"UI_REQUEST kind="+std::to_wstring(kind)+L" flow="+std::to_wstring(flow)+L" id="+id+L" panelHeight="+std::to_wstring(panel.ActualHeight()));return true;
         }
         Feedback(false,qa::Text(L"Подождите завершения переключения и попробуйте снова.",L"Wait for switching to finish and try again."));return false;
-    }
-    void BuildMirrorPicker(){
-        mirrorChoices.clear();confirmedMirror=0;
-        ctl::Grid row;Column(row,112);Column(row,1,true);
-        mirrorLabel=Label(qa::Text(L"Вторая колонка",L"Second speaker"),12);
-        mirrorLabel.VerticalAlignment(xaml::VerticalAlignment::Center);row.Children().Append(mirrorLabel);
-        mirrorPicker=ctl::ComboBox();mirrorPicker.FontSize(12);mirrorPicker.MinWidth(0);mirrorPicker.IsEnabled(false);
-        mirrorPicker.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
-        xaml::Automation::AutomationProperties::SetName(mirrorPicker,qa::Text(L"Вторая колонка",L"Second speaker"));
-        xaml::Automation::AutomationProperties::SetAutomationId(mirrorPicker,L"QuickAudioMirrorTarget");
-        auto weak=weak_from_this();
-        mirrorPicker.SelectionChanged([weak](wf::IInspectable const&,ctl::SelectionChangedEventArgs const&){
-            if(auto self=weak.lock()){
-                auto index=self->mirrorPicker.SelectedIndex();
-                if(self->updating || index<0 || index==self->confirmedMirror || static_cast<size_t>(index)>=self->mirrorChoices.size())return;
-                if(self->Request(qa::MirrorCommand,0,self->mirrorChoices[index].first))self->mirrorPicker.IsEnabled(false);
-                else{
-                    self->updating=true;
-                    self->mirrorPicker.SelectedIndex(self->confirmedMirror);
-                    self->updating=false;
-                }
-            }
-        });
-        ctl::Grid::SetColumn(mirrorPicker,1);row.Children().Append(mirrorPicker);devicesPage.Children().Append(row);
-    }
-    void UpdateMirrorPicker(qa::State const& state,bool busy){
-        std::vector<std::pair<std::wstring,std::wstring>> choices{{L"",qa::Text(L"Выкл.",L"Off")}};
-        int selected=0;
-        if(state.defaults[eRender][eMultimedia][0])for(DWORD i=0;i<state.count[eRender];++i){
-            auto const& device=state.devices[eRender][i];
-            bool current=wcscmp(device.id,state.mirrorTarget)==0;
-            if((device.hidden && !current) || wcscmp(device.id,state.defaults[eRender][eMultimedia])==0)continue;
-            if(current)selected=static_cast<int>(choices.size());
-            choices.emplace_back(device.id,device.alias[0]?device.alias:device.name);
-        }
-        if(state.mirrorTarget[0] && !selected){
-            selected=static_cast<int>(choices.size());
-            choices.emplace_back(state.mirrorTarget,qa::Text(L"Текущая колонка",L"Current speaker"));
-        }
-        if(choices!=mirrorChoices){
-            mirrorPicker.Items().Clear();
-            for(auto const& choice:choices){
-                auto name=Label(choice.second,12);name.MaxWidth(190);name.TextTrimming(xaml::TextTrimming::CharacterEllipsis);
-                ctl::ToolTipService::SetToolTip(name,winrt::box_value(choice.second));
-                mirrorPicker.Items().Append(name);
-            }
-            mirrorChoices=std::move(choices);
-        }
-        confirmedMirror=selected;
-        mirrorPicker.SelectedIndex(selected);
-        mirrorPicker.IsEnabled(!busy && mirrorChoices.size()>1);
-        mirrorLabel.Text(state.mirrorMode==qa::MirrorMode::Starting?qa::Text(L"Подключаем…",L"Connecting…"):qa::Text(L"Вторая колонка",L"Second speaker"));
-        ctl::ToolTipService::SetToolTip(mirrorPicker,winrt::box_value(qa::Text(L"Дублирует звук основного выхода. Bluetooth может добавлять задержку.",L"Mirrors the primary output. Bluetooth can add delay.")));
     }
     void SetEditing(SettingRow& row,bool editing,bool focus=false){
         row.editing=editing;
@@ -261,7 +226,12 @@ struct View:std::enable_shared_from_this<View>{
             xaml::Automation::AutomationProperties::SetName(section.scroll,f?qa::Text(L"Выбор микрофона",L"Microphone selection"):qa::Text(L"Выбор устройства вывода звука",L"Audio output selection"));
             devicesPage.Children().Append(section.scroll);
             section.empty=Label(qa::Text(L"Доступных устройств нет",L"No devices available"),13);section.empty.Opacity(0.65);devicesPage.Children().Append(section.empty);
-            if(!f)BuildMirrorPicker();
+            if(f==eRender){
+                outputFeedback=Label(L"",12);
+                outputFeedback.TextWrapping(xaml::TextWrapping::Wrap);
+                xaml::Automation::AutomationProperties::SetLiveSetting(outputFeedback,peers::AutomationLiveSetting::Polite);
+                devicesPage.Children().Append(outputFeedback);
+            }
         }
         auto weak=weak_from_this();
         ctl::Grid indicator;indicator.Width(20);indicator.Height(24);ctl::Grid::SetColumn(indicator,1);header.Children().Append(indicator);
@@ -306,25 +276,83 @@ struct View:std::enable_shared_from_this<View>{
         panel.SizeChanged([weak](wf::IInspectable const&,xaml::SizeChangedEventArgs const& e){if(auto self=weak.lock())Log(L"UI_SIZE height="+std::to_wstring(e.NewSize().Height)+L" width="+std::to_wstring(e.NewSize().Width));});
         Log(L"UI_INSERTED parent=L1Grid row="+std::to_wstring(insertion)+L" parentMatches="+std::to_wstring(panel.Parent()==grid));
     }
-    Row MakeRow(qa::Device const& d,DWORD flow){
-        Row row;row.device=d;row.button=ctl::Button();row.button.MinHeight(42);row.button.Padding({0,0,8,0});
-        row.button.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);row.button.HorizontalContentAlignment(xaml::HorizontalAlignment::Stretch);
-        row.button.BorderThickness({0,0,0,0});row.button.CornerRadius({4,4,4,4});
-        ctl::Grid body;Column(body,4);Column(body,30);Column(body,1,true);Column(body,20);
-        row.stripe=ctl::Border();row.stripe.Width(3);row.stripe.Height(24);row.stripe.CornerRadius({2,2,2,2});row.stripe.VerticalAlignment(xaml::VerticalAlignment::Center);body.Children().Append(row.stripe);
-        ctl::FontIcon icon;icon.FontFamily(media::FontFamily(L"Segoe Fluent Icons"));icon.FontSize(16);
-        icon.Glyph(flow?L"\uE720":(d.form==Headphones || d.form==Headset)?L"\uE7F4":d.form==DigitalAudioDisplayDevice?L"\uE7F8":L"\uE767");
-        ctl::Grid::SetColumn(icon,1);body.Children().Append(icon);
-        row.text=Label(d.alias[0]?d.alias:d.name,13);row.text.TextTrimming(xaml::TextTrimming::CharacterEllipsis);row.text.VerticalAlignment(xaml::VerticalAlignment::Center);ctl::Grid::SetColumn(row.text,2);body.Children().Append(row.text);
-        row.check=ctl::FontIcon();row.check.FontFamily(media::FontFamily(L"Segoe Fluent Icons"));row.check.Glyph(L"\uE73E");row.check.FontSize(12);ctl::Grid::SetColumn(row.check,3);body.Children().Append(row.check);
-        row.button.Content(body);row.button.Tag(winrt::box_value(std::wstring(d.id)));
-        xaml::Automation::AutomationProperties::SetAutomationId(row.button,L"QuickAudioDevice_"+std::to_wstring(flow)+L"_"+d.id);
-        auto weak=weak_from_this();std::wstring id(d.id);
-        row.button.Click([weak,id,flow](wf::IInspectable const&,xaml::RoutedEventArgs const&){if(auto self=weak.lock())self->Request(1,flow,id);});
+    Row MakeRow(qa::Device const& device,DWORD flow){
+        Row row;
+        row.device=device;
+        std::wstring id(device.id);
+        auto weak=weak_from_this();
+        auto name=Label(device.alias[0]?device.alias:device.name,13);
+        name.TextTrimming(xaml::TextTrimming::CharacterEllipsis);
+        name.VerticalAlignment(xaml::VerticalAlignment::Center);
+        if(flow==eRender){
+            row.toggle=ctl::CheckBox();
+            row.toggle.MinWidth(0);
+            row.toggle.MinHeight(42);
+            row.toggle.Padding({0,0,6,0});
+            row.toggle.HorizontalContentAlignment(xaml::HorizontalAlignment::Stretch);
+            ctl::Grid body;
+            Column(body,1,true);
+            ctl::ColumnDefinition statusColumn;
+            statusColumn.Width({1,xaml::GridUnitType::Auto});
+            body.ColumnDefinitions().Append(statusColumn);
+            body.Children().Append(name);
+            row.connection=Label(qa::Text(L"Подключаем…",L"Connecting…"),11);
+            row.connection.Margin({6,0,0,0});
+            row.connection.VerticalAlignment(xaml::VerticalAlignment::Center);
+            row.connection.Visibility(xaml::Visibility::Collapsed);
+            ctl::Grid::SetColumn(row.connection,1);
+            body.Children().Append(row.connection);
+            row.toggle.Content(body);
+            row.toggle.Click([weak,id](wf::IInspectable const&,xaml::RoutedEventArgs const&){
+                if(auto self=weak.lock())self->ToggleOutput(id);
+            });
+            row.control=row.toggle;
+        }else{
+            ctl::Button button;
+            button.MinHeight(42);
+            button.Padding({0,0,8,0});
+            button.HorizontalContentAlignment(xaml::HorizontalAlignment::Stretch);
+            button.BorderThickness({0,0,0,0});
+            button.CornerRadius({4,4,4,4});
+            ctl::Grid body;Column(body,4);Column(body,30);Column(body,1,true);Column(body,20);
+            row.stripe=ctl::Border();
+            row.stripe.Width(3);
+            row.stripe.Height(24);
+            row.stripe.CornerRadius({2,2,2,2});
+            row.stripe.VerticalAlignment(xaml::VerticalAlignment::Center);
+            body.Children().Append(row.stripe);
+            ctl::FontIcon icon;
+            icon.FontFamily(media::FontFamily(L"Segoe Fluent Icons"));
+            icon.FontSize(16);icon.Glyph(L"\uE720");
+            ctl::Grid::SetColumn(icon,1);body.Children().Append(icon);
+            ctl::Grid::SetColumn(name,2);body.Children().Append(name);
+            row.check=ctl::FontIcon();
+            row.check.FontFamily(media::FontFamily(L"Segoe Fluent Icons"));
+            row.check.Glyph(L"\uE73E");row.check.FontSize(12);
+            ctl::Grid::SetColumn(row.check,3);body.Children().Append(row.check);
+            button.Content(body);
+            button.Click([weak,id,flow](wf::IInspectable const&,xaml::RoutedEventArgs const&){
+                if(auto self=weak.lock())self->Request(1,flow,id);
+            });
+            row.control=button;
+        }
+        row.control.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
+        row.control.Tag(winrt::box_value(id));
+        xaml::Automation::AutomationProperties::SetAutomationId(row.control,L"QuickAudioDevice_"+std::to_wstring(flow)+L"_"+id);
         return row;
+    }
+    void ToggleOutput(std::wstring const& id){
+        auto& rows=sections[eRender].rows;
+        auto found=std::find_if(rows.begin(),rows.end(),[&](Row const& row){return id==row.device.id;});
+        if(found==rows.end())return;
+        auto selected=found->playback!=qa::Playback::Off;
+        found->toggle.IsChecked(winrt::box_value(selected).as<wf::IReference<bool>>());
+        if(outputRequest || (latest && latest->request!=latest->completed))return;
+        Request(qa::PlaybackCommand,selected?0:1,id,L"",&outputRequest);
     }
     void Apply(std::shared_ptr<qa::State> const& state){
         if(detached || !panel)return;latest=state;updating=true;
+        if(outputRequest && state->completed>=outputRequest)outputRequest=0;
         // ShellHost may see a different or redirected LocalAppData directory.
         // The backend's confirmed state is the only language source for this UI.
         qa::ApplyLanguage(state->language<=2?static_cast<qa::Language>(state->language):qa::Language::Automatic);
@@ -332,33 +360,64 @@ struct View:std::enable_shared_from_this<View>{
         bool busy=state->request!=state->completed;
         auto accent=winrt::Windows::UI::ViewManagement::UISettings().GetColorValue(winrt::Windows::UI::ViewManagement::UIColorType::Accent);
         for(DWORD f=0;f<2;++f){
-            std::vector<qa::Device> visible;for(DWORD i=0;i<state->count[f];++i)if(!state->devices[f][i].hidden)visible.push_back(state->devices[f][i]);
+            std::vector<DWORD> visible;
+            for(DWORD i=0;i<state->count[f];++i){
+                if(!state->devices[f][i].hidden || (f==eRender && state->outputs[i]!=qa::Playback::Off))visible.push_back(i);
+            }
             auto& section=sections[f];bool rebuild=section.rows.size()!=visible.size();
-            if(!rebuild)for(size_t i=0;i<visible.size();++i)if(wcscmp(section.rows[i].device.id,visible[i].id) || wcscmp(section.rows[i].device.name,visible[i].name) || wcscmp(section.rows[i].device.alias,visible[i].alias) || section.rows[i].device.form!=visible[i].form){rebuild=true;break;}
+            if(!rebuild)for(size_t i=0;i<visible.size();++i){
+                auto const& next=state->devices[f][visible[i]];
+                auto const& old=section.rows[i].device;
+                if(wcscmp(old.id,next.id) || wcscmp(old.name,next.name) || wcscmp(old.alias,next.alias)){rebuild=true;break;}
+            }
             if(rebuild){
-                std::wstring focus;auto focused=xaml::Input::FocusManager::GetFocusedElement().try_as<ctl::Button>();
-                if(focused && focused.Tag())focus=winrt::unbox_value_or<winrt::hstring>(focused.Tag(),L"");
-                double offset=section.scroll.VerticalOffset();section.items.Children().Clear();section.rows.clear();
-                for(auto const& device:visible){auto row=MakeRow(device,f);section.items.Children().Append(row.button);section.rows.push_back(std::move(row));}
+                std::wstring focus;
+                auto focused=xaml::Input::FocusManager::GetFocusedElement().try_as<ctl::Control>();
+                if(focused)for(auto const& row:section.rows)if(row.control==focused)focus=row.device.id;
+                double offset=section.scroll.VerticalOffset();
+                section.items.Children().Clear();section.rows.clear();
+                for(auto index:visible){
+                    auto row=MakeRow(state->devices[f][index],f);
+                    section.items.Children().Append(row.control);
+                    section.rows.push_back(std::move(row));
+                }
                 section.scroll.ChangeView(nullptr,winrt::box_value(offset).as<wf::IReference<double>>(),nullptr,true);
-                if(!focus.empty())for(auto& row:section.rows)if(focus==row.device.id)row.button.Focus(xaml::FocusState::Programmatic);
+                if(!focus.empty()){
+                    auto row=std::find_if(section.rows.begin(),section.rows.end(),[&](Row const& item){return focus==item.device.id;});
+                    if(row!=section.rows.end())row->control.Focus(xaml::FocusState::Programmatic);
+                    else if(!section.rows.empty())section.rows.front().control.Focus(xaml::FocusState::Programmatic);
+                }
             }
             section.empty.Text(state->count[f]?qa::Text(L"Все устройства скрыты — откройте настройки",L"All devices are hidden — open settings"):qa::Text(L"Доступных устройств нет",L"No devices available"));section.empty.TextWrapping(xaml::TextWrapping::Wrap);
             section.empty.Visibility(visible.empty()?xaml::Visibility::Visible:xaml::Visibility::Collapsed);
             section.scroll.Visibility(visible.empty()?xaml::Visibility::Collapsed:xaml::Visibility::Visible);
-            for(auto& row:section.rows){
-                bool selected=wcscmp(row.device.id,state->defaults[f][eMultimedia])==0;
-                bool calls=wcscmp(row.device.id,state->defaults[f][eCommunications])==0;
-                row.stripe.Background(Brush(accent));row.stripe.Visibility(selected?xaml::Visibility::Visible:xaml::Visibility::Collapsed);
-                row.check.Visibility(selected?xaml::Visibility::Visible:xaml::Visibility::Collapsed);
-                row.button.Background(Brush(selected?winrt::Windows::UI::Color{35,128,128,128}:winrt::Windows::UI::Color{0,0,0,0}));
-                row.button.IsEnabled(!busy);
-                std::wstring title(row.device.alias[0]?row.device.alias:row.device.name);if(row.device.alias[0])title+=L"\n"+std::wstring(row.device.name);if(selected)title+=qa::Text(L" — выбрано",L" — selected");if(calls)title+=qa::Text(L"; для звонков",L"; for calls");
-                ctl::ToolTipService::SetToolTip(row.button,winrt::box_value(title));xaml::Automation::AutomationProperties::SetName(row.button,title);
+            for(size_t i=0;i<section.rows.size();++i){
+                auto& row=section.rows[i];
+                auto calls=wcscmp(row.device.id,state->defaults[f][eCommunications])==0;
+                std::wstring title(row.device.alias[0]?row.device.alias:row.device.name);
+                auto tooltip=title;
+                if(row.device.alias[0])tooltip+=L"\n"+std::wstring(row.device.name);
+                if(f==eRender){
+                    row.playback=state->outputs[visible[i]];
+                    auto connecting=row.playback==qa::Playback::Connecting;
+                    row.toggle.IsChecked(winrt::box_value(row.playback!=qa::Playback::Off).as<wf::IReference<bool>>());
+                    row.connection.Visibility(connecting?xaml::Visibility::Visible:xaml::Visibility::Collapsed);
+                    xaml::Automation::AutomationProperties::SetHelpText(row.toggle,
+                        connecting?qa::Text(L"Подключаем звук",L"Connecting audio"):L"");
+                }else{
+                    auto selected=wcscmp(row.device.id,state->defaults[f][eMultimedia])==0;
+                    row.stripe.Background(Brush(accent));row.stripe.Visibility(selected?xaml::Visibility::Visible:xaml::Visibility::Collapsed);
+                    row.check.Visibility(selected?xaml::Visibility::Visible:xaml::Visibility::Collapsed);
+                    row.control.Background(Brush(selected?winrt::Windows::UI::Color{35,128,128,128}:winrt::Windows::UI::Color{0,0,0,0}));
+                    if(selected)title+=qa::Text(L" — выбрано",L" — selected");
+                    if(calls)title+=qa::Text(L"; для звонков",L"; for calls");
+                }
+                row.control.IsEnabled(f==eRender || !busy);
+                ctl::ToolTipService::SetToolTip(row.control,winrt::box_value(f==eRender?tooltip:title));
+                xaml::Automation::AutomationProperties::SetName(row.control,title);
             }
         }
         sync.IsChecked(winrt::box_value(state->syncCalls!=0).as<wf::IReference<bool>>());sync.IsEnabled(!busy);
-        UpdateMirrorPicker(*state,busy);
         UpdateSettings(*state,busy);
         Feedback(busy,state->status);
         updating=false;
@@ -376,8 +435,7 @@ struct View:std::enable_shared_from_this<View>{
                 grid.InvalidateMeasure();
             }
             settingsPage=nullptr;devicesPage=nullptr;settingsScroll=nullptr;startup=nullptr;language=nullptr;settingsButton=nullptr;for(int f=0;f<2;++f){settingRows[f].clear();settingsItems[f]=nullptr;}
-            mirrorPicker=nullptr;mirrorLabel=nullptr;mirrorChoices.clear();
-            panel=nullptr;content=nullptr;for(auto& s:sections){s.rows.clear();s.items=nullptr;s.scroll=nullptr;s.empty=nullptr;}sync=nullptr;status=nullptr;progress=nullptr;
+            panel=nullptr;content=nullptr;for(auto& s:sections){s.rows.clear();s.items=nullptr;s.scroll=nullptr;s.empty=nullptr;}sync=nullptr;status=nullptr;outputFeedback=nullptr;progress=nullptr;
             Log(L"UI_REMOVED nativeLayoutRestored=1");
         }catch(...){Log(L"DETACH_ERROR "+Error());}
     }

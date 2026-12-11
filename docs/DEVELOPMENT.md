@@ -15,7 +15,7 @@ viewport based on the current monitor's available work area.
 Named IPC objects include the user SID, session namespace, and protocol major
 version. Requests have sequence numbers; the UI displays backend-confirmed state.
 The shared protocol version is independent of the product's semantic version.
-Protocol v5 carries the mirror target and its starting/active state alongside the
+Protocol v6 carries playback state for each output alongside the
 backend-confirmed language. The agent lock is shared with version 0.2.7 so two
 different panel DLLs cannot be loaded by concurrent agents. The native hook does not
 read language preferences from ShellHost's environment or local INI cache. Language
@@ -23,11 +23,12 @@ changes increase the state revision; the UI rebuilds translated controls on its
 dispatcher once the current command completes. Controls wake the backend after a
 preference write so a change does not have to wait for its recovery poll.
 
-The mirror worker owns both WASAPI clients on one MTA thread. It captures the
-primary shared-mode endpoint and renders to a distinct endpoint using Windows
-format conversion. The queue stays bounded. When the render client offers rate
-adjustment, its sample rate follows the queue depth to account for separate clocks.
-Endpoint changes stop the worker and are reflected in the next IPC revision.
+The mirror worker owns one WASAPI loopback capture client and a render client for
+each additional output on one MTA thread. Each render client uses Windows format
+conversion and its own bounded queue. When it offers rate adjustment, its sample
+rate follows the queue depth to account for separate clocks. A render failure
+removes that output while the other render clients keep running. A default output
+change restarts capture on the new endpoint.
 
 `build/language-ipc.exe`, built by `tests/build-language.cmd`, exercises the live
 agent with a client profile deliberately set to a different language. It restores

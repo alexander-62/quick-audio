@@ -120,26 +120,25 @@ No real audio defaults or account preferences are modified.
 On a desktop, rename/hide devices, click Settings folder, verify the report matches
 the displayed state and exact settings file, then reboot and compare endpoint IDs.
 
-## Second speaker in Win + A
+## Multiple outputs in Win + A
 
 Run `tests/build-mirror.cmd` and `build/mirror-test.exe` to check frame order,
-buffer wraparound, overflow, silent frames, and rejection of identical endpoints.
+buffer wraparound, overflow, silent frames, and rejection of the source as a
+mirroring target.
 
-1. Connect the two outputs in Windows. Test Bluetooth + Bluetooth first, then a
-   wired or USB output + Bluetooth, and then two wired or USB outputs. For the
-   two-Bluetooth case, first confirm that the adapter can play to both devices in
-   separate applications at the same time.
-2. Play audio using the system default, choose the primary output in **Win + A**,
-   and select the other device under **Second speaker**. Verify that both devices
-   play the same audio, the primary is excluded from the picker, and **Off**
-   stops the secondary only. Confirm that the microphone selection is unchanged.
-3. Use a track with isolated clicks and an external recorder near both speakers.
-   Compare the click separation at the start and after 30 minutes. Include a pause
-   and resume and check for delayed playback of audio from before the pause.
-4. Disconnect the secondary while playing. Verify that the primary continues and
-   the picker returns to **Off**. Reconnect and select it again. Change the primary
-   in Windows Sound settings and in Win + A, including selecting the old secondary
-   as primary. Verify that mirroring stops and audio continues on the new primary.
-5. Test Bluetooth devices with a microphone both during music playback and after
-   entering and leaving a call. Verify that the picker reflects a stream failure
-   and that normal stereo playback can be mirrored again after the call.
+1. Connect the outputs in Windows. Test two Bluetooth devices, a mixed
+   wired/Bluetooth pair, and at least three simultaneous outputs. Confirm that
+   Windows and the adapter can stream to the Bluetooth devices concurrently.
+2. Play audio on the default output. Use Win + A to check two additional outputs,
+   one at a time. Verify that every checked output plays the same audio. Uncheck
+   one additional output and verify the other outputs keep playing.
+3. Uncheck the Windows default with at least one other output playing. Verify
+   Windows moves playback to a remaining checked output and the microphone
+   selection is preserved. Uncheck the last output and verify it stays checked
+   with a visible explanation. Check Tab, Space and focus after both operations.
+4. Disconnect an additional output. Verify the remaining selections keep playing
+   and reconnect it. Verify long device names, light and dark mode, high
+   contrast, and display scaling at 100%, 150% and 200%.
+5. Record a track of isolated clicks with an external recorder near the speakers.
+   Compare acoustic separation at the start and after 30 minutes. Include a
+   pause/resume and, for Bluetooth headsets with a mic, entering and leaving a call.
