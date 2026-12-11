@@ -287,9 +287,12 @@ struct View:std::enable_shared_from_this<View>{
         if(flow==eRender){
             row.toggle=ctl::CheckBox();
             row.toggle.MinWidth(0);
-            row.toggle.MinHeight(42);
-            row.toggle.Padding({0,0,6,0});
+            // The Windows template anchors the glyph in a 32-DIP slot at the top.
+            row.toggle.MinHeight(32);
+            row.toggle.Margin({0,4,0,4});
+            row.toggle.Padding({8,0,6,0});
             row.toggle.HorizontalContentAlignment(xaml::HorizontalAlignment::Stretch);
+            row.toggle.VerticalContentAlignment(xaml::VerticalAlignment::Center);
             ctl::Grid body;
             Column(body,1,true);
             ctl::ColumnDefinition statusColumn;
