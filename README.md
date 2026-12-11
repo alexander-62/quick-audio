@@ -52,6 +52,19 @@ The settings page stays inside the panel, with its own scrollbar and a Back butt
 Changing a system default does not override devices explicitly selected by individual apps.
 Some apps apply the change only when a recording/playback session is restarted.
 
+## Play on two speakers
+
+In a source build, connect both speakers in Windows. Open **Win + A**, choose the
+primary output, and choose the other device under **Second speaker**. Choose **Off**
+to stop mirroring. The mode lasts for the current agent session. If the primary
+output changes or the second speaker disconnects, select the second speaker again.
+
+Both speakers can be Bluetooth if Windows and the adapter can stream to both at
+once. Digital buffering limits drift, and the sound from the speakers can still
+have a noticeable offset, especially with Bluetooth. QuickAudio mirrors the shared
+audio mix of the primary output. If an app plays to its own selected output,
+route it through the primary output to include it in the mix.
+
 ## Requirements and compatibility
 
 - Windows 11 **24H2 or later**, running natively on x64. ARM64 is not supported.
@@ -74,7 +87,8 @@ Preferences remain in `%LOCALAPPDATA%\QuickAudio\settings.ini` for future reinst
 Local diagnostic logs are stored there too and rotate at approximately 1 MiB.
 If the shell cannot access that log location, its diagnostic log falls back to
 `QuickAudio.Hook.log` in the application directory.
-No microphone recordings, audio streams, telemetry, or network requests are made by the agent.
+The agent processes the playback mix in memory during mirroring. It saves no audio,
+captures no microphone input, and sends no telemetry or network requests.
 The GitHub button opens the project's public page only when clicked.
 The update window makes HTTPS requests to GitHub only when the user requests a check
 or download. Downloaded installers are kept under `%LOCALAPPDATA%\QuickAudio\Updates`.

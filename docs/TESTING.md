@@ -119,3 +119,27 @@ No real audio defaults or account preferences are modified.
 
 On a desktop, rename/hide devices, click Settings folder, verify the report matches
 the displayed state and exact settings file, then reboot and compare endpoint IDs.
+
+## Second speaker in Win + A
+
+Run `tests/build-mirror.cmd` and `build/mirror-test.exe` to check frame order,
+buffer wraparound, overflow, silent frames, and rejection of identical endpoints.
+
+1. Connect the two outputs in Windows. Test Bluetooth + Bluetooth first, then a
+   wired or USB output + Bluetooth, and then two wired or USB outputs. For the
+   two-Bluetooth case, first confirm that the adapter can play to both devices in
+   separate applications at the same time.
+2. Play audio using the system default, choose the primary output in **Win + A**,
+   and select the other device under **Second speaker**. Verify that both devices
+   play the same audio, the primary is excluded from the picker, and **Off**
+   stops the secondary only. Confirm that the microphone selection is unchanged.
+3. Use a track with isolated clicks and an external recorder near both speakers.
+   Compare the click separation at the start and after 30 minutes. Include a pause
+   and resume and check for delayed playback of audio from before the pause.
+4. Disconnect the secondary while playing. Verify that the primary continues and
+   the picker returns to **Off**. Reconnect and select it again. Change the primary
+   in Windows Sound settings and in Win + A, including selecting the old secondary
+   as primary. Verify that mirroring stops and audio continues on the new primary.
+5. Test Bluetooth devices with a microphone both during music playback and after
+   entering and leaving a call. Verify that the picker reflects a stream failure
+   and that normal stereo playback can be mirrored again after the call.

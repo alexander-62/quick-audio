@@ -34,6 +34,12 @@ jobs:
           call tests\build-preferences.cmd
           if errorlevel 1 exit /b 1
           build\preferences-test.exe
+      - name: Test second-speaker buffering
+        shell: cmd
+        run: |
+          call tests\build-mirror.cmd
+          if errorlevel 1 exit /b 1
+          build\mirror-test.exe
       - name: Build installer and portable package
         shell: pwsh
         run: ./scripts/package.ps1
