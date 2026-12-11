@@ -15,6 +15,7 @@
 #include <iostream>
 #include <chrono>
 #include "manager.h"
+#include "mirror.h"
 #include "preferences.h"
 using namespace qa;
 // Undocumented Windows PolicyConfig: only SetDefaultEndpoint is used.
@@ -55,6 +56,12 @@ struct Audio {
         winrt::com_ptr<IMMDevice> d; LPWSTR id=nullptr;
         if(!enumerator || FAILED(enumerator->GetDefaultAudioEndpoint((EDataFlow)flow,role,d.put())) || FAILED(d->GetId(&id)))return L"";
         std::wstring result(id);CoTaskMemFree(id);return result;
+    }
+    bool IsActive(PCWSTR id) const {
+        winrt::com_ptr<IMMDevice> device;
+        DWORD state=0;
+        return enumerator && SUCCEEDED(enumerator->GetDevice(id,device.put())) &&
+            SUCCEEDED(device->GetState(&state)) && state==DEVICE_STATE_ACTIVE;
     }
     HRESULT Read(State& s) {
         settingsUnavailable=false;auto hr=CheckSettingsReadable(SettingsFile());if(FAILED(hr)){settingsUnavailable=true;return hr;}
@@ -137,10 +144,11 @@ HRESULT WriteDiagnostics(State const& state){
 void Publish(Bus& bus,State const& audio) {
     if(!bus.Lock())return;
     auto const& old=*bus.state;
-    bool different=old.count[0]!=audio.count[0] || old.count[1]!=audio.count[1] || memcmp(old.devices,audio.devices,sizeof(old.devices)) || memcmp(old.defaults,audio.defaults,sizeof(old.defaults)) || wcscmp(old.status,audio.status) || old.completed!=audio.completed || old.syncCalls!=audio.syncCalls || old.autostart!=audio.autostart || old.language!=audio.language || old.lastHresult!=audio.lastHresult;
+    bool different=old.count[0]!=audio.count[0] || old.count[1]!=audio.count[1] || memcmp(old.devices,audio.devices,sizeof(old.devices)) || memcmp(old.defaults,audio.defaults,sizeof(old.defaults)) || wcscmp(old.status,audio.status) || old.completed!=audio.completed || old.syncCalls!=audio.syncCalls || old.autostart!=audio.autostart || old.language!=audio.language || old.lastHresult!=audio.lastHresult || old.mirrorMode!=audio.mirrorMode || wcscmp(old.mirrorTarget,audio.mirrorTarget);
     bus.state->count[0]=audio.count[0];bus.state->count[1]=audio.count[1];
     memcpy(bus.state->devices,audio.devices,sizeof(audio.devices));memcpy(bus.state->defaults,audio.defaults,sizeof(audio.defaults));
     Copy(bus.state->status,audio.status);bus.state->lastHresult=audio.lastHresult;bus.state->completed=audio.completed;bus.state->syncCalls=audio.syncCalls;bus.state->autostart=audio.autostart;bus.state->language=audio.language;
+    bus.state->mirrorMode=audio.mirrorMode;Copy(bus.state->mirrorTarget,audio.mirrorTarget);
     if(different)++bus.state->revision;bus.Unlock();if(different)SetEvent(bus.changed);
 }
 HRESULT Inject(DWORD pid,std::wstring const& dll) {
@@ -170,7 +178,8 @@ void Supervisor(Bus& bus,std::wstring dir) {
 }
 int Run() {
     if(!EnsureSettings())return 4;
-    auto dir=ExeDir();auto singleton=CreateMutexW(nullptr,FALSE,(BaseName()+L"_agent").c_str());
+    // Keep the agent lock compatible with 0.2.7 during portable upgrades.
+    auto dir=ExeDir();auto singleton=CreateMutexW(nullptr,FALSE,(BaseName(4)+L"_agent").c_str());
     if(GetLastError()==ERROR_ALREADY_EXISTS){CloseHandle(singleton);return 0;}
     Bus bus;if(!bus.Open(true)){CloseHandle(singleton);return 2;}
     ResetEvent(bus.stop);ResetEvent(bus.command);ResetEvent(bus.changed);
@@ -182,11 +191,40 @@ int Run() {
     std::thread supervisor([&]{Supervisor(bus,dir);});
     {
         Audio audio(refresh);bool initialReport=true;std::wstring lastCatalog;auto currentStorage=std::make_unique<State>();auto& current=*currentStorage;bus.Snapshot(current);
+        AudioMirror mirror;
+        std::wstring mirrorSource;
+        auto stopMirror=[&]{
+            mirror.Stop();
+            mirrorSource.clear();
+            current.mirrorTarget[0]=0;
+            current.mirrorMode=MirrorMode::Off;
+        };
+        auto mirrorError=[] {return qa::Text(L"Дублирование звука недоступно. Проверьте подключение второй колонки и выберите её снова.",L"Audio mirroring is unavailable. Check the second speaker and select it again.");};
         while(WaitForSingleObject(bus.stop,0)!=WAIT_OBJECT_0){
             auto requestStorage=std::make_unique<State>();auto& request=*requestStorage;if(!bus.Snapshot(request)){Sleep(100);continue;}
             if(request.request>current.completed){
                 HRESULT hr=S_OK;current.status[0]=0;
                 if(request.kind==1){hr=audio.Switch(request.flow,request.commandId,current.syncCalls!=0);Log(dir,L"SWITCH flow="+std::to_wstring(request.flow)+L" id="+request.commandId+L" sync="+std::to_wstring(current.syncCalls)+L" hr="+HresultText(hr));}
+                else if(request.kind==MirrorCommand){
+                    if(!request.commandId[0])stopMirror();
+                    else{
+                        hr=audio.Ensure();
+                        if(SUCCEEDED(hr)){
+                            auto source=audio.Default(eRender,eMultimedia);
+                            if(source.empty() || source==request.commandId)hr=E_INVALIDARG;
+                            else{
+                                stopMirror();
+                                hr=mirror.Start(source,request.commandId);
+                                if(SUCCEEDED(hr)){
+                                    mirrorSource=std::move(source);
+                                    Copy(current.mirrorTarget,request.commandId);
+                                    current.mirrorMode=MirrorMode::Starting;
+                                }
+                            }
+                        }
+                    }
+                    Log(dir,L"MIRROR_REQUEST hr="+HresultText(hr));
+                }
                 else if(request.kind==2){
                     if(WritePrivateProfileStringW(L"Audio",L"SyncCalls",request.flow?L"1":L"0",SettingsFile().c_str()))current.syncCalls=request.flow?1:0;else hr=SettingsError();
                 }
@@ -206,12 +244,36 @@ int Run() {
                     Log(dir,(request.kind==6?L"RENAME":L"VISIBILITY")+std::wstring(L" flow=")+std::to_wstring(request.flow)+L" hidden="+std::to_wstring(request.kind==4)+L" id="+request.commandId+L" hr="+HresultText(hr)+L" settings="+SettingsFile());
                 }
                 current.completed=request.request;current.lastHresult=hr;
-                if(FAILED(hr))Copy(current.status,request.kind==1?qa::Text(L"Не удалось переключить устройство. Проверьте подключение и попробуйте снова.",L"Could not switch devices. Check the connection and try again."):qa::Text(L"Не удалось сохранить настройку. Попробуйте снова.",L"Could not save the setting. Try again."));
+                if(FAILED(hr)){
+                    auto message=qa::Text(L"Не удалось сохранить настройку. Попробуйте снова.",L"Could not save the setting. Try again.");
+                    if(request.kind==1)message=qa::Text(L"Не удалось переключить устройство. Проверьте подключение и попробуйте снова.",L"Could not switch devices. Check the connection and try again.");
+                    if(request.kind==MirrorCommand)message=mirrorError();
+                    Copy(current.status,message);
+                }
             }
             RefreshLanguage();current.language=static_cast<DWORD>(LanguageMode());auto hr=audio.Read(current);
             current.autostart=StartupEnabled()?1:0;
             if(FAILED(hr)){current.lastHresult=hr;current.count[0]=current.count[1]=0;Copy(current.status,audio.settingsUnavailable?qa::Text(L"Не удалось прочитать файл настроек. Настройки не сброшены.",L"Could not read the settings file. Preferences have not been reset."):qa::Text(L"Аудиослужба недоступна. Повторяем подключение…",L"Audio service unavailable. Reconnecting…"));}
             else if(wcscmp(current.status,L"Аудиослужба недоступна. Повторяем подключение…")==0 || wcscmp(current.status,L"Audio service unavailable. Reconnecting…")==0 || wcscmp(current.status,L"Не удалось прочитать файл настроек. Настройки не сброшены.")==0 || wcscmp(current.status,L"Could not read the settings file. Preferences have not been reset.")==0){current.status[0]=0;current.lastHresult=0;}
+            if(current.mirrorMode!=MirrorMode::Off){
+                auto result=mirror.Result();
+                if(result==AudioMirror::Pending || result==S_OK){
+                    if(SUCCEEDED(hr) && !audio.IsActive(current.mirrorTarget))result=AUDCLNT_E_DEVICE_INVALIDATED;
+                }
+                if(FAILED(result) && result!=AudioMirror::Pending){
+                    stopMirror();
+                    current.lastHresult=result;
+                    Copy(current.status,mirrorError());
+                    Log(dir,L"MIRROR_FAILURE hr="+HresultText(result));
+                }else if(SUCCEEDED(hr) && mirrorSource!=current.defaults[eRender][eMultimedia]){
+                    stopMirror();
+                    Copy(current.status,qa::Text(L"Основной выход изменился. Выберите вторую колонку снова.",L"The primary output changed. Select the second speaker again."));
+                    Log(dir,L"MIRROR_STOP primary_changed");
+                }else if(result==S_OK && current.mirrorMode==MirrorMode::Starting){
+                    current.mirrorMode=MirrorMode::Active;
+                    Log(dir,L"MIRROR_ACTIVE");
+                }
+            }
             if(SUCCEEDED(hr)){
                 std::wstring catalog;
                 for(DWORD flow=0;flow<2;++flow)for(DWORD i=0;i<current.count[flow];++i){auto const& d=current.devices[flow][i];catalog+=std::to_wstring(flow)+L"|"+d.id+L"|"+d.name+L"|"+d.alias+L"|"+std::to_wstring(d.hidden)+L"\n";}
@@ -221,7 +283,8 @@ int Run() {
                 }
             }
             Publish(bus,current);
-            HANDLE events[]{bus.stop,bus.command,refresh};auto reason=WaitForMultipleObjects(3,events,FALSE,5000);
+            HANDLE events[]{bus.stop,bus.command,refresh,mirror.Changed()};
+            auto reason=WaitForMultipleObjects(mirror.Changed()?4:3,events,FALSE,5000);
             if(reason==WAIT_OBJECT_0+2){if(WaitForSingleObject(bus.stop,150)==WAIT_OBJECT_0)break;ResetEvent(refresh);}
         }
     }

@@ -55,6 +55,9 @@ struct View:std::enable_shared_from_this<View>{
     Section sections[2];ctl::CheckBox sync{nullptr};ctl::TextBlock status{nullptr};ctl::ProgressRing progress{nullptr};
     ctl::Button settingsButton{nullptr};ctl::ScrollViewer settingsScroll{nullptr};ctl::CheckBox startup{nullptr};ctl::StackPanel settingsItems[2]{nullptr,nullptr};std::vector<SettingRow> settingRows[2];
     ctl::ComboBox language{nullptr};qa::Language builtLanguage=qa::LanguageMode();
+    ctl::ComboBox mirrorPicker{nullptr};ctl::TextBlock mirrorLabel{nullptr};
+    std::vector<std::pair<std::wstring,std::wstring>> mirrorChoices;
+    int confirmedMirror=0;
     ctl::RowDefinition extraRow{nullptr};
     std::vector<std::pair<winrt::weak_ref<xaml::FrameworkElement>,int>> shifted;
     std::vector<std::pair<winrt::weak_ref<xaml::FrameworkElement>,wf::IInspectable>> heights;
@@ -75,6 +78,59 @@ struct View:std::enable_shared_from_this<View>{
             Log(L"UI_REQUEST kind="+std::to_wstring(kind)+L" flow="+std::to_wstring(flow)+L" id="+id+L" panelHeight="+std::to_wstring(panel.ActualHeight()));return true;
         }
         Feedback(false,qa::Text(L"Подождите завершения переключения и попробуйте снова.",L"Wait for switching to finish and try again."));return false;
+    }
+    void BuildMirrorPicker(){
+        mirrorChoices.clear();confirmedMirror=0;
+        ctl::Grid row;Column(row,112);Column(row,1,true);
+        mirrorLabel=Label(qa::Text(L"Вторая колонка",L"Second speaker"),12);
+        mirrorLabel.VerticalAlignment(xaml::VerticalAlignment::Center);row.Children().Append(mirrorLabel);
+        mirrorPicker=ctl::ComboBox();mirrorPicker.FontSize(12);mirrorPicker.MinWidth(0);mirrorPicker.IsEnabled(false);
+        mirrorPicker.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
+        xaml::Automation::AutomationProperties::SetName(mirrorPicker,qa::Text(L"Вторая колонка",L"Second speaker"));
+        xaml::Automation::AutomationProperties::SetAutomationId(mirrorPicker,L"QuickAudioMirrorTarget");
+        auto weak=weak_from_this();
+        mirrorPicker.SelectionChanged([weak](wf::IInspectable const&,ctl::SelectionChangedEventArgs const&){
+            if(auto self=weak.lock()){
+                auto index=self->mirrorPicker.SelectedIndex();
+                if(self->updating || index<0 || index==self->confirmedMirror || static_cast<size_t>(index)>=self->mirrorChoices.size())return;
+                if(self->Request(qa::MirrorCommand,0,self->mirrorChoices[index].first))self->mirrorPicker.IsEnabled(false);
+                else{
+                    self->updating=true;
+                    self->mirrorPicker.SelectedIndex(self->confirmedMirror);
+                    self->updating=false;
+                }
+            }
+        });
+        ctl::Grid::SetColumn(mirrorPicker,1);row.Children().Append(mirrorPicker);devicesPage.Children().Append(row);
+    }
+    void UpdateMirrorPicker(qa::State const& state,bool busy){
+        std::vector<std::pair<std::wstring,std::wstring>> choices{{L"",qa::Text(L"Выкл.",L"Off")}};
+        int selected=0;
+        if(state.defaults[eRender][eMultimedia][0])for(DWORD i=0;i<state.count[eRender];++i){
+            auto const& device=state.devices[eRender][i];
+            bool current=wcscmp(device.id,state.mirrorTarget)==0;
+            if((device.hidden && !current) || wcscmp(device.id,state.defaults[eRender][eMultimedia])==0)continue;
+            if(current)selected=static_cast<int>(choices.size());
+            choices.emplace_back(device.id,device.alias[0]?device.alias:device.name);
+        }
+        if(state.mirrorTarget[0] && !selected){
+            selected=static_cast<int>(choices.size());
+            choices.emplace_back(state.mirrorTarget,qa::Text(L"Текущая колонка",L"Current speaker"));
+        }
+        if(choices!=mirrorChoices){
+            mirrorPicker.Items().Clear();
+            for(auto const& choice:choices){
+                auto name=Label(choice.second,12);name.MaxWidth(190);name.TextTrimming(xaml::TextTrimming::CharacterEllipsis);
+                ctl::ToolTipService::SetToolTip(name,winrt::box_value(choice.second));
+                mirrorPicker.Items().Append(name);
+            }
+            mirrorChoices=std::move(choices);
+        }
+        confirmedMirror=selected;
+        mirrorPicker.SelectedIndex(selected);
+        mirrorPicker.IsEnabled(!busy && mirrorChoices.size()>1);
+        mirrorLabel.Text(state.mirrorMode==qa::MirrorMode::Starting?qa::Text(L"Подключаем…",L"Connecting…"):qa::Text(L"Вторая колонка",L"Second speaker"));
+        ctl::ToolTipService::SetToolTip(mirrorPicker,winrt::box_value(qa::Text(L"Дублирует звук основного выхода. Bluetooth может добавлять задержку.",L"Mirrors the primary output. Bluetooth can add delay.")));
     }
     void SetEditing(SettingRow& row,bool editing,bool focus=false){
         row.editing=editing;
@@ -205,6 +261,7 @@ struct View:std::enable_shared_from_this<View>{
             xaml::Automation::AutomationProperties::SetName(section.scroll,f?qa::Text(L"Выбор микрофона",L"Microphone selection"):qa::Text(L"Выбор устройства вывода звука",L"Audio output selection"));
             devicesPage.Children().Append(section.scroll);
             section.empty=Label(qa::Text(L"Доступных устройств нет",L"No devices available"),13);section.empty.Opacity(0.65);devicesPage.Children().Append(section.empty);
+            if(!f)BuildMirrorPicker();
         }
         auto weak=weak_from_this();
         ctl::Grid indicator;indicator.Width(20);indicator.Height(24);ctl::Grid::SetColumn(indicator,1);header.Children().Append(indicator);
@@ -301,6 +358,7 @@ struct View:std::enable_shared_from_this<View>{
             }
         }
         sync.IsChecked(winrt::box_value(state->syncCalls!=0).as<wf::IReference<bool>>());sync.IsEnabled(!busy);
+        UpdateMirrorPicker(*state,busy);
         UpdateSettings(*state,busy);
         Feedback(busy,state->status);
         updating=false;
@@ -318,6 +376,7 @@ struct View:std::enable_shared_from_this<View>{
                 grid.InvalidateMeasure();
             }
             settingsPage=nullptr;devicesPage=nullptr;settingsScroll=nullptr;startup=nullptr;language=nullptr;settingsButton=nullptr;for(int f=0;f<2;++f){settingRows[f].clear();settingsItems[f]=nullptr;}
+            mirrorPicker=nullptr;mirrorLabel=nullptr;mirrorChoices.clear();
             panel=nullptr;content=nullptr;for(auto& s:sections){s.rows.clear();s.items=nullptr;s.scroll=nullptr;s.empty=nullptr;}sync=nullptr;status=nullptr;progress=nullptr;
             Log(L"UI_REMOVED nativeLayoutRestored=1");
         }catch(...){Log(L"DETACH_ERROR "+Error());}
