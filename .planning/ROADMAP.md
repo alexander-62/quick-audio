@@ -26,10 +26,10 @@
 **Подход к реализации.** Проверить в агенте WASAPI loopback для системного микса основного устройства и воспроизведение на втором выходе через WASAPI shared mode. На прототипе измерить задержку и дрейф, проверить преобразование форматов и определить, какая компенсация требуется. Затем подключить управление и отображение состояния через существующий IPC панели. [Документация WASAPI loopback](https://learn.microsoft.com/en-us/windows/win32/coreaudio/loopback-recording)
 
 Plans:
-- [ ] 01-01: Реализовать WASAPI-дублирование, управление из Win + A и проверку Bluetooth.
+- [x] 01-01: Реализовать WASAPI-дублирование, управление из Win + A и проверки.
 
 ## Progress
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Dual audio output | 0/1 | In progress | — |
+| 1. Dual audio output | 1/1 | Awaiting hardware verification | — |
