@@ -52,7 +52,7 @@ struct Row {
     ctl::TextBlock connection{nullptr};
     qa::Playback playback=qa::Playback::Off;
 };
-struct Section {ctl::StackPanel items{nullptr};ctl::ScrollViewer scroll{nullptr};ctl::TextBlock empty{nullptr};std::vector<Row> rows;};
+struct Section {ctl::StackPanel items{nullptr};ctl::TextBlock empty{nullptr};std::vector<Row> rows;};
 struct SettingRow {
     qa::Device device{};
     ctl::CheckBox checkbox{nullptr};ctl::TextBlock label{nullptr};
@@ -63,9 +63,13 @@ struct View:std::enable_shared_from_this<View>{
     winrt::weak_ref<ctl::Grid> parent;
     ctl::Border panel{nullptr};ctl::StackPanel content{nullptr},devicesPage{nullptr},settingsPage{nullptr};
     Section sections[2];ctl::CheckBox sync{nullptr};ctl::TextBlock status{nullptr},outputFeedback{nullptr};ctl::ProgressRing progress{nullptr};
-    ctl::Button settingsButton{nullptr};ctl::ScrollViewer settingsScroll{nullptr};ctl::CheckBox startup{nullptr};ctl::StackPanel settingsItems[2]{nullptr,nullptr};std::vector<SettingRow> settingRows[2];
+    ctl::Button settingsButton{nullptr};ctl::ScrollViewer devicesScroll{nullptr},settingsScroll{nullptr};ctl::CheckBox startup{nullptr};ctl::StackPanel settingsItems[2]{nullptr,nullptr};std::vector<SettingRow> settingRows[2];
     ctl::ComboBox language{nullptr};qa::Language builtLanguage=qa::LanguageMode();
-    ctl::RowDefinition extraRow{nullptr};
+    ctl::RowDefinition extraRow{nullptr},nativeTiles{nullptr};
+    winrt::event_token layoutToken{};
+    double nativeGridHeight=0.0,nativeTilesHeight=0.0;
+    double viewportLimit=132.0;
+    bool layoutReported=false;
     std::vector<std::pair<winrt::weak_ref<xaml::FrameworkElement>,int>> shifted;
     std::vector<std::pair<winrt::weak_ref<xaml::FrameworkElement>,wf::IInspectable>> heights;
     std::shared_ptr<qa::State> latest;
@@ -125,15 +129,6 @@ struct View:std::enable_shared_from_this<View>{
         for(auto& row:settingRows[flow])if(id==row.device.id && row.editing && !row.pendingRename){SetEditing(row,false,true);return;}
     }
     void ShowSettings(bool show){
-        if(show){
-            auto foreground=GetForegroundWindow();MONITORINFO monitor{sizeof(monitor)};
-            if(GetMonitorInfoW(MonitorFromWindow(foreground,MONITOR_DEFAULTTONEAREST),&monitor)){
-                double dpi=GetDpiForWindow(foreground);if(dpi<=0)dpi=96;
-                double available=(monitor.rcWork.bottom-monitor.rcWork.top)*96.0/dpi;
-                double native=333;if(auto grid=parent.get())native=std::max(0.0,grid.ActualHeight()-panel.ActualHeight());
-                settingsScroll.MaxHeight(std::clamp(available-native-130,96.0,240.0));
-            }
-        }
         if(!show)for(auto& group:settingRows)for(auto& row:group)if(row.editing && !row.pendingRename)SetEditing(row,false);
         settingsOpen=show;devicesPage.Visibility(show?xaml::Visibility::Collapsed:xaml::Visibility::Visible);settingsPage.Visibility(show?xaml::Visibility::Visible:xaml::Visibility::Collapsed);
         Log(show?L"SETTINGS_OPEN inline=1":L"SETTINGS_CLOSE");
@@ -143,7 +138,7 @@ struct View:std::enable_shared_from_this<View>{
         ctl::Grid heading;Column(heading,36);Column(heading,1,true);ctl::Button back;back.Content(winrt::box_value(L"\u2190"));back.Width(32);back.Height(32);back.MinWidth(0);back.Padding({0,0,0,0});heading.Children().Append(back);
         xaml::Automation::AutomationProperties::SetName(back,qa::Text(L"Вернуться к выбору устройств",L"Back to device selection"));back.Click([weak](wf::IInspectable const&,xaml::RoutedEventArgs const&){if(auto self=weak.lock())self->ShowSettings(false);});
         auto title=Label(L"QuickAudio " QA_VERSION_W,15);title.FontWeight({600});title.VerticalAlignment(xaml::VerticalAlignment::Center);ctl::Grid::SetColumn(title,1);heading.Children().Append(title);settingsPage.Children().Append(heading);
-        settingsScroll=ctl::ScrollViewer();settingsScroll.MaxHeight(240);settingsScroll.VerticalScrollBarVisibility(ctl::ScrollBarVisibility::Auto);settingsScroll.HorizontalScrollBarVisibility(ctl::ScrollBarVisibility::Disabled);
+        settingsScroll=ctl::ScrollViewer();ConfigureScroll(settingsScroll);
         ctl::StackPanel groups;groups.Spacing(6);settingsScroll.Content(groups);settingsPage.Children().Append(settingsScroll);
         sync=ctl::CheckBox();sync.Content(winrt::box_value(qa::Text(L"Также для звонков",L"Also for calls")));sync.FontSize(13);sync.MinHeight(32);
         ctl::ToolTipService::SetToolTip(sync,winrt::box_value(qa::Text(L"При выборе менять также устройство связи, используемое приложениями для звонков.",L"Also change the communications device used by calling apps.")));
@@ -211,26 +206,33 @@ struct View:std::enable_shared_from_this<View>{
             }
         }startup.IsChecked(winrt::box_value(state.autostart!=0).as<wf::IReference<bool>>());startup.IsEnabled(!busy);language.SelectedIndex(static_cast<int>(qa::LanguageMode()));language.IsEnabled(!busy);updatingSettings=false;
     }
+    void ConfigureScroll(ctl::ScrollViewer const& scroll){
+        scroll.MaxHeight(viewportLimit);
+        scroll.HorizontalScrollMode(ctl::ScrollMode::Disabled);
+        scroll.HorizontalScrollBarVisibility(ctl::ScrollBarVisibility::Disabled);
+        scroll.VerticalScrollBarVisibility(ctl::ScrollBarVisibility::Auto);
+        scroll.IsVerticalScrollChainingEnabled(false);
+    }
     void BuildContent(){
         content.Children().Clear();
         for(int f=0;f<2;++f){sections[f].rows.clear();settingRows[f].clear();}
         builtLanguage=qa::LanguageMode();
-        devicesPage=ctl::StackPanel();devicesPage.Spacing(6);content.Children().Append(devicesPage);
+        devicesPage=ctl::StackPanel();devicesPage.Spacing(4);content.Children().Append(devicesPage);
         ctl::Grid header;Column(header,1,true);Column(header,20);Column(header,26);devicesPage.Children().Append(header);
+        devicesScroll=ctl::ScrollViewer();devicesScroll.Name(L"QuickAudioDeviceScroll");ConfigureScroll(devicesScroll);
+        xaml::Automation::AutomationProperties::SetName(devicesScroll,qa::Text(L"Выходы и микрофоны",L"Outputs and microphones"));
+        ctl::StackPanel list;list.Spacing(1);devicesScroll.Content(list);devicesPage.Children().Append(devicesScroll);
         for(int f=0;f<2;++f){
             auto heading=Label(f?qa::Text(L"Микрофоны",L"Microphones"):qa::Text(L"Устройства вывода",L"Output devices"),14);
-            heading.FontWeight({600});heading.Margin({0,f?6.0:0.0,0,2});if(f)devicesPage.Children().Append(heading);else{heading.VerticalAlignment(xaml::VerticalAlignment::Center);header.Children().Append(heading);}
-            auto& section=sections[f];section.items=ctl::StackPanel();section.items.Spacing(2);
-            section.scroll=ctl::ScrollViewer();section.scroll.HorizontalScrollBarVisibility(ctl::ScrollBarVisibility::Disabled);section.scroll.VerticalScrollBarVisibility(ctl::ScrollBarVisibility::Auto);
-            section.scroll.Content(section.items);section.scroll.MaxHeight(f?92:138);
-            xaml::Automation::AutomationProperties::SetName(section.scroll,f?qa::Text(L"Выбор микрофона",L"Microphone selection"):qa::Text(L"Выбор устройства вывода звука",L"Audio output selection"));
-            devicesPage.Children().Append(section.scroll);
-            section.empty=Label(qa::Text(L"Доступных устройств нет",L"No devices available"),13);section.empty.Opacity(0.65);devicesPage.Children().Append(section.empty);
+            heading.FontWeight({600});heading.Margin({0,f?4.0:0.0,0,0});if(f)list.Children().Append(heading);else{heading.VerticalAlignment(xaml::VerticalAlignment::Center);header.Children().Append(heading);}
+            auto& section=sections[f];section.items=ctl::StackPanel();section.items.Spacing(1);
+            list.Children().Append(section.items);
+            section.empty=Label(qa::Text(L"Доступных устройств нет",L"No devices available"),13);section.empty.Opacity(0.65);list.Children().Append(section.empty);
             if(f==eRender){
                 outputFeedback=Label(L"",12);
                 outputFeedback.TextWrapping(xaml::TextWrapping::Wrap);
                 xaml::Automation::AutomationProperties::SetLiveSetting(outputFeedback,peers::AutomationLiveSetting::Polite);
-                devicesPage.Children().Append(outputFeedback);
+                list.Children().Append(outputFeedback);
             }
         }
         auto weak=weak_from_this();
@@ -248,6 +250,56 @@ struct View:std::enable_shared_from_this<View>{
         Feedback(false);
         ctl::Border divider;divider.Height(1);divider.Background(Brush({55,128,128,128}));divider.Margin({0,3,0,0});content.Children().Append(divider);
     }
+    void SetViewportLimit(double limit){
+        viewportLimit=std::max(0.0,limit);
+        devicesScroll.MaxHeight(viewportLimit);
+        settingsScroll.MaxHeight(viewportLimit);
+    }
+    void UpdateLayoutBudget(){
+        auto grid=parent.get();
+        if(detached || !grid || !nativeTiles)return;
+        if(nativeGridHeight==0.0){
+            if(grid.ActualHeight()<=0.0 || nativeTiles.ActualHeight()<=0.0)return;
+            // Measure the Windows layout while our inserted row is still collapsed.
+            nativeGridHeight=grid.ActualHeight();nativeTilesHeight=nativeTiles.ActualHeight();
+            double limit=viewportLimit;
+            auto foreground=GetForegroundWindow();
+            MONITORINFO monitor{sizeof(monitor)};
+            if(GetMonitorInfoW(MonitorFromWindow(foreground,MONITOR_DEFAULTTONEAREST),&monitor)){
+                auto root=grid.XamlRoot();
+                double scale=root?root.RasterizationScale():1.0;
+                if(scale<=0.0)scale=1.0;
+                double height=(monitor.rcWork.bottom-monitor.rcWork.top)/scale;
+                constexpr double popupAndHeaderAllowance=108.0;
+                limit=std::min(limit,height-nativeGridHeight-popupAndHeaderAllowance);
+            }
+            SetViewportLimit(limit);
+            xaml::FrameworkElement cursor=grid;
+            for(int depth=0;cursor && depth<5;++depth){
+                if(!std::isnan(cursor.Height())){
+                    heights.push_back({winrt::make_weak(cursor),cursor.ReadLocalValue(xaml::FrameworkElement::HeightProperty())});
+                    cursor.Height(NAN);
+                }
+                cursor=cursor.Parent().try_as<xaml::FrameworkElement>();
+            }
+            panel.Visibility(xaml::Visibility::Visible);
+            Log(L"LAYOUT_NATIVE grid="+std::to_wstring(nativeGridHeight)+L" tiles="+std::to_wstring(nativeTilesHeight)+L" deviceLimit="+std::to_wstring(viewportLimit));
+            return;
+        }
+        // A ShellHost constraint can be lower than the monitor budget. Give any
+        // height lost by the native tile row back before letting our list grow.
+        auto deficit=nativeTilesHeight-nativeTiles.ActualHeight();
+        auto scroll=settingsOpen?settingsScroll:devicesScroll;
+        if(deficit>1.0 && scroll.ActualHeight()>0.0){
+            auto limit=std::max(0.0,std::min(viewportLimit,scroll.ActualHeight())-deficit-1.0);
+            if(limit<viewportLimit){SetViewportLimit(limit);return;}
+        }
+        if(!layoutReported && scroll.ActualHeight()>0.0){
+            layoutReported=true;
+            Log(L"LAYOUT_READY nativeTiles="+std::to_wstring(nativeTiles.ActualHeight())+
+                L" viewport="+std::to_wstring(scroll.ViewportHeight())+L" scrollable="+std::to_wstring(scroll.ScrollableHeight()));
+        }
+    }
     void Attach(ctl::Grid const& footer){
         auto grid=footer.Parent().try_as<ctl::Grid>();
         if(!grid || grid.Name()!=L"L1Grid")throw winrt::hresult_error(E_FAIL,L"Unsupported Quick Settings layout");
@@ -256,8 +308,10 @@ struct View:std::enable_shared_from_this<View>{
         Log(L"LAYOUT rows="+std::to_wstring(grid.RowDefinitions().Size())+L" footerRow="+std::to_wstring(footerRow)+L" height="+std::to_wstring(grid.Height())+L" max="+std::to_wstring(grid.MaxHeight())+L" actual="+std::to_wstring(grid.ActualHeight()));
         if(footerRow<0 || footerRow>=(int)grid.RowDefinitions().Size())throw winrt::hresult_error(E_FAIL,L"Missing footer row");
         parent=winrt::make_weak(grid);
-        panel=ctl::Border();panel.Name(L"QuickAudioPanel");panel.Margin({20,14,20,8});panel.Padding({0,0,0,0});
-        content=ctl::StackPanel();content.Spacing(6);panel.Child(content);
+        nativeTiles=grid.RowDefinitions().GetAt(0);
+        panel=ctl::Border();panel.Name(L"QuickAudioPanel");panel.Margin({20,8,20,4});panel.Padding({0,0,0,0});
+        panel.Visibility(xaml::Visibility::Collapsed);
+        content=ctl::StackPanel();content.Spacing(4);panel.Child(content);
         xaml::Automation::AutomationProperties::SetAutomationId(panel,L"QuickAudioPanel");
         BuildContent();auto weak=weak_from_this();
         extraRow=ctl::RowDefinition();extraRow.Height({1,xaml::GridUnitType::Auto});
@@ -265,12 +319,9 @@ struct View:std::enable_shared_from_this<View>{
             if(auto f=child.try_as<xaml::FrameworkElement>()){int row=ctl::Grid::GetRow(f);if(row>=insertion){shifted.push_back({winrt::make_weak(f),row});ctl::Grid::SetRow(f,row+1);}}
         }
         grid.RowDefinitions().InsertAt(insertion,extraRow);ctl::Grid::SetRow(panel,insertion);grid.Children().Append(panel);
-        // Save local values so disabling restores the native layout.
-        xaml::FrameworkElement cursor=grid;
-        for(int depth=0;cursor && depth<5;++depth){
-            if(!std::isnan(cursor.Height())){heights.push_back({winrt::make_weak(cursor),cursor.ReadLocalValue(xaml::FrameworkElement::HeightProperty())});cursor.Height(NAN);}
-            cursor=cursor.Parent().try_as<xaml::FrameworkElement>();
-        }
+        layoutToken=grid.LayoutUpdated([weak](wf::IInspectable const&,wf::IInspectable const&){
+            try{if(auto self=weak.lock())self->UpdateLayoutBudget();}catch(...){Log(L"LAYOUT_ERROR "+Error());}
+        });
         grid.InvalidateMeasure();
         panel.Loaded([weak](wf::IInspectable const&,xaml::RoutedEventArgs const&){if(auto self=weak.lock()){auto b=std::atomic_load(&sharedBus);if(b)b->Send(3,0,L"");}});
         panel.SizeChanged([weak](wf::IInspectable const&,xaml::SizeChangedEventArgs const& e){if(auto self=weak.lock())Log(L"UI_SIZE height="+std::to_wstring(e.NewSize().Height)+L" width="+std::to_wstring(e.NewSize().Width));});
@@ -289,7 +340,7 @@ struct View:std::enable_shared_from_this<View>{
             row.toggle.MinWidth(0);
             // The Windows template anchors the glyph in a 32-DIP slot at the top.
             row.toggle.MinHeight(32);
-            row.toggle.Margin({0,4,0,4});
+            row.toggle.Margin({0,0,0,0});
             row.toggle.Padding({8,0,6,0});
             row.toggle.HorizontalContentAlignment(xaml::HorizontalAlignment::Stretch);
             row.toggle.VerticalContentAlignment(xaml::VerticalAlignment::Center);
@@ -312,7 +363,7 @@ struct View:std::enable_shared_from_this<View>{
             row.control=row.toggle;
         }else{
             ctl::Button button;
-            button.MinHeight(42);
+            button.MinHeight(32);
             button.Padding({0,0,8,0});
             button.HorizontalContentAlignment(xaml::HorizontalAlignment::Stretch);
             button.BorderThickness({0,0,0,0});
@@ -377,14 +428,14 @@ struct View:std::enable_shared_from_this<View>{
                 std::wstring focus;
                 auto focused=xaml::Input::FocusManager::GetFocusedElement().try_as<ctl::Control>();
                 if(focused)for(auto const& row:section.rows)if(row.control==focused)focus=row.device.id;
-                double offset=section.scroll.VerticalOffset();
+                double offset=devicesScroll.VerticalOffset();
                 section.items.Children().Clear();section.rows.clear();
                 for(auto index:visible){
                     auto row=MakeRow(state->devices[f][index],f);
                     section.items.Children().Append(row.control);
                     section.rows.push_back(std::move(row));
                 }
-                section.scroll.ChangeView(nullptr,winrt::box_value(offset).as<wf::IReference<double>>(),nullptr,true);
+                if(offset>0.0)devicesScroll.ChangeView(nullptr,winrt::box_value(offset).as<wf::IReference<double>>(),nullptr,true);
                 if(!focus.empty()){
                     auto row=std::find_if(section.rows.begin(),section.rows.end(),[&](Row const& item){return focus==item.device.id;});
                     if(row!=section.rows.end())row->control.Focus(xaml::FocusState::Programmatic);
@@ -393,7 +444,7 @@ struct View:std::enable_shared_from_this<View>{
             }
             section.empty.Text(state->count[f]?qa::Text(L"Все устройства скрыты — откройте настройки",L"All devices are hidden — open settings"):qa::Text(L"Доступных устройств нет",L"No devices available"));section.empty.TextWrapping(xaml::TextWrapping::Wrap);
             section.empty.Visibility(visible.empty()?xaml::Visibility::Visible:xaml::Visibility::Collapsed);
-            section.scroll.Visibility(visible.empty()?xaml::Visibility::Collapsed:xaml::Visibility::Visible);
+            section.items.Visibility(visible.empty()?xaml::Visibility::Collapsed:xaml::Visibility::Visible);
             for(size_t i=0;i<section.rows.size();++i){
                 auto& row=section.rows[i];
                 auto calls=wcscmp(row.device.id,state->defaults[f][eCommunications])==0;
@@ -431,6 +482,7 @@ struct View:std::enable_shared_from_this<View>{
         if(detached)return;detached=true;
         try{
             if(auto grid=parent.get()){
+                if(layoutToken.value)grid.LayoutUpdated(layoutToken);
                 uint32_t index;if(panel && grid.Children().IndexOf(panel,index))grid.Children().RemoveAt(index);
                 if(extraRow && grid.RowDefinitions().IndexOf(extraRow,index))grid.RowDefinitions().RemoveAt(index);
                 for(auto& entry:shifted)if(auto f=entry.first.get())ctl::Grid::SetRow(f,entry.second);
@@ -438,7 +490,7 @@ struct View:std::enable_shared_from_this<View>{
                 grid.InvalidateMeasure();
             }
             settingsPage=nullptr;devicesPage=nullptr;settingsScroll=nullptr;startup=nullptr;language=nullptr;settingsButton=nullptr;for(int f=0;f<2;++f){settingRows[f].clear();settingsItems[f]=nullptr;}
-            panel=nullptr;content=nullptr;for(auto& s:sections){s.rows.clear();s.items=nullptr;s.scroll=nullptr;s.empty=nullptr;}sync=nullptr;status=nullptr;outputFeedback=nullptr;progress=nullptr;
+            panel=nullptr;content=nullptr;devicesScroll=nullptr;for(auto& s:sections){s.rows.clear();s.items=nullptr;s.empty=nullptr;}sync=nullptr;status=nullptr;outputFeedback=nullptr;progress=nullptr;
             Log(L"UI_REMOVED nativeLayoutRestored=1");
         }catch(...){Log(L"DETACH_ERROR "+Error());}
     }

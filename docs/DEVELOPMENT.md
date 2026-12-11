@@ -7,10 +7,12 @@ switching, persistent preferences, and shell supervision. `src/panel.cpp` provid
 native Windows.UI.Xaml controls through XAML Diagnostics. `src/manager.h` provides
 standalone controls, graceful shutdown, and installer preparation.
 
-The DLL is inserted at row 0 of Quick Settings' L1Grid. It preserves the original
-row assignments and explicit heights and restores them when disabled. The settings
-page replaces the selector content within the same container and uses a scroll
-viewport based on the current monitor's available work area.
+The DLL is inserted at row 0 of Quick Settings' L1Grid. It measures the native
+tile row with the QuickAudio row collapsed. The device list uses a single bounded
+scroll viewport for outputs and microphones. If the shell allocates less height
+to the native tiles after insertion, QuickAudio reduces its own viewport. The
+settings page uses the same height budget. Disabling restores the original row
+assignments and explicit height values.
 
 Named IPC objects include the user SID, session namespace, and protocol major
 version. Requests have sequence numbers; the UI displays backend-confirmed state.

@@ -126,6 +126,12 @@ Run `tests/build-mirror.cmd` and `build/mirror-test.exe` to check frame order,
 buffer wraparound, overflow, silent frames, and rejection of the source as a
 mirroring target.
 
+With at least three outputs and one microphone, compare the height of the stock
+Quick Settings tiles before and after enabling QuickAudio. Scroll over the device
+list to reach the microphone, then scroll over the stock tiles. Verify each
+viewport moves independently. Repeat at a larger display scale or on a smaller
+monitor, and check that opening QuickAudio settings keeps the tile row visible.
+
 1. Connect the outputs in Windows. Test two Bluetooth devices, a mixed
    wired/Bluetooth pair, and at least three simultaneous outputs. Confirm that
    Windows and the adapter can stream to the Bluetooth devices concurrently.
