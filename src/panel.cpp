@@ -60,6 +60,8 @@ struct SettingRow {
     bool editing=false;unsigned long long pendingRename=0;
 };
 struct View:std::enable_shared_from_this<View>{
+    static constexpr double MinDeviceViewport=80.0;
+    static constexpr double MaxDeviceViewport=112.0;
     winrt::weak_ref<ctl::Grid> parent;
     ctl::Border panel{nullptr};ctl::StackPanel content{nullptr},devicesPage{nullptr},settingsPage{nullptr};
     Section sections[2];ctl::CheckBox sync{nullptr};ctl::TextBlock status{nullptr},outputFeedback{nullptr};ctl::ProgressRing progress{nullptr};
@@ -68,7 +70,7 @@ struct View:std::enable_shared_from_this<View>{
     ctl::RowDefinition extraRow{nullptr},nativeTiles{nullptr};
     winrt::event_token layoutToken{};
     double nativeGridHeight=0.0,nativeTilesHeight=0.0;
-    double viewportLimit=132.0;
+    double viewportLimit=MaxDeviceViewport;
     bool layoutReported=false;
     std::vector<std::pair<winrt::weak_ref<xaml::FrameworkElement>,int>> shifted;
     std::vector<std::pair<winrt::weak_ref<xaml::FrameworkElement>,wf::IInspectable>> heights;
@@ -251,7 +253,7 @@ struct View:std::enable_shared_from_this<View>{
         ctl::Border divider;divider.Height(1);divider.Background(Brush({55,128,128,128}));divider.Margin({0,3,0,0});content.Children().Append(divider);
     }
     void SetViewportLimit(double limit){
-        viewportLimit=std::max(0.0,limit);
+        viewportLimit=std::clamp(limit,MinDeviceViewport,MaxDeviceViewport);
         devicesScroll.MaxHeight(viewportLimit);
         settingsScroll.MaxHeight(viewportLimit);
     }
@@ -286,14 +288,9 @@ struct View:std::enable_shared_from_this<View>{
             Log(L"LAYOUT_NATIVE grid="+std::to_wstring(nativeGridHeight)+L" tiles="+std::to_wstring(nativeTilesHeight)+L" deviceLimit="+std::to_wstring(viewportLimit));
             return;
         }
-        // A ShellHost constraint can be lower than the monitor budget. Give any
-        // height lost by the native tile row back before letting our list grow.
-        auto deficit=nativeTilesHeight-nativeTiles.ActualHeight();
+        // ShellHost can report temporarily taller native rows while reopening
+        // Quick Settings or laying out a media card. Keep a usable device viewport.
         auto scroll=settingsOpen?settingsScroll:devicesScroll;
-        if(deficit>1.0 && scroll.ActualHeight()>0.0){
-            auto limit=std::max(0.0,std::min(viewportLimit,scroll.ActualHeight())-deficit-1.0);
-            if(limit<viewportLimit){SetViewportLimit(limit);return;}
-        }
         if(!layoutReported && scroll.ActualHeight()>0.0){
             layoutReported=true;
             Log(L"LAYOUT_READY nativeTiles="+std::to_wstring(nativeTiles.ActualHeight())+

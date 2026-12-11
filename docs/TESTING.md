@@ -131,6 +131,8 @@ Quick Settings tiles before and after enabling QuickAudio. Scroll over the devic
 list to reach the microphone, then scroll over the stock tiles. Verify each
 viewport moves independently. Repeat at a larger display scale or on a smaller
 monitor, and check that opening QuickAudio settings keeps the tile row visible.
+Start media playback and reopen Win + A with the media card shown. Verify device
+rows remain visible and scrollable as the card appears and disappears.
 
 1. Connect the outputs in Windows. Test two Bluetooth devices, a mixed
    wired/Bluetooth pair, and at least three simultaneous outputs. Confirm that

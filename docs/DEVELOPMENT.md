@@ -8,10 +8,11 @@ native Windows.UI.Xaml controls through XAML Diagnostics. `src/manager.h` provid
 standalone controls, graceful shutdown, and installer preparation.
 
 The DLL is inserted at row 0 of Quick Settings' L1Grid. It measures the native
-tile row with the QuickAudio row collapsed. The device list uses a single bounded
-scroll viewport for outputs and microphones. If the shell allocates less height
-to the native tiles after insertion, QuickAudio reduces its own viewport. The
-settings page uses the same height budget. Disabling restores the original row
+tile row with the QuickAudio row collapsed. Outputs and microphones share a
+compact scroll viewport with a readable minimum height. Its height budget uses
+the monitor work area and stays stable through temporary ShellHost resize events,
+including media-card layout. QuickAudio settings use the same height budget.
+Disabling restores the original row
 assignments and explicit height values.
 
 Named IPC objects include the user SID, session namespace, and protocol major
