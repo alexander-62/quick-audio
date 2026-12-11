@@ -443,12 +443,70 @@ struct View:std::enable_shared_from_this<View>{
         }catch(...){Log(L"DETACH_ERROR "+Error());}
     }
 };
+#include "volume_panel.h"
 std::mutex viewsLock;
 std::vector<std::shared_ptr<View>> views;
+std::vector<std::shared_ptr<VolumePanel>> volumePanels;
+
+void AddVolumePanel(xaml::FrameworkElement const& title){
+    auto branch=media::VisualTreeHelper::GetParent(title).try_as<ctl::Panel>();
+    if(!branch)return;
+    xaml::FrameworkElement entry=branch;
+    for(int depth=0;depth<3 && entry;++depth){
+        auto parent=media::VisualTreeHelper::GetParent(entry);
+        if(auto host=parent.try_as<ctl::Panel>();host){
+            uint32_t index=0;
+            int gridRow=-1;
+            auto stack=host.try_as<ctl::StackPanel>();
+            auto grid=host.try_as<ctl::Grid>();
+            bool usable=stack && stack.Orientation()==ctl::Orientation::Vertical;
+            if(grid && grid.RowDefinitions().Size()>1 && ctl::Grid::GetRowSpan(entry)==1){
+                gridRow=ctl::Grid::GetRow(entry);
+                usable=gridRow>=0 && static_cast<uint32_t>(gridRow)<grid.RowDefinitions().Size();
+                for(auto child:grid.Children())if(child!=entry){
+                    auto element=child.try_as<xaml::FrameworkElement>();
+                    if(!element){usable=false;break;}
+                    auto row=ctl::Grid::GetRow(element);
+                    if(row<=gridRow && row+ctl::Grid::GetRowSpan(element)>gridRow){usable=false;break;}
+                }
+            }
+            if(usable && host.Children().IndexOf(entry,index)){
+                for(auto child:host.Children())if(auto element=child.try_as<xaml::FrameworkElement>();element && element.Name()==L"QuickAudioVolumes")return;
+                auto view=std::make_shared<VolumePanel>();
+                try{view->Attach(host,index,gridRow);}catch(...){view->Detach();throw;}
+                {
+                    std::lock_guard lock(viewsLock);
+                    std::erase_if(volumePanels,[](auto const& panel){return !panel->Host();});
+                    volumePanels.push_back(view);
+                }
+                if(auto bus=std::atomic_load(&sharedBus)){
+                    auto state=std::make_unique<qa::State>();
+                    if(bus->Snapshot(*state))view->Apply(*state);
+                }
+                return;
+            }
+        }
+        entry=parent.try_as<xaml::FrameworkElement>();
+    }
+    Log(L"VOLUME_PANEL_LAYOUT_UNSUPPORTED");
+}
+
 void ForViews(std::shared_ptr<qa::State> state,bool remove=false){
-    std::vector<std::shared_ptr<View>> snapshot;{std::lock_guard<std::mutex> lock(viewsLock);snapshot=views;if(remove)views.clear();}
+    std::vector<std::shared_ptr<View>> snapshot;
+    std::vector<std::shared_ptr<VolumePanel>> volumeSnapshot;
+    {
+        std::lock_guard lock(viewsLock);
+        snapshot=views;volumeSnapshot=volumePanels;
+        if(remove){views.clear();volumePanels.clear();}
+    }
     for(auto view:snapshot)try{
         if(auto grid=view->parent.get())grid.Dispatcher().RunAsync(core::CoreDispatcherPriority::Normal,[view,state,remove]{try{if(remove)view->Detach();else view->Apply(state);}catch(...){view->updating=false;view->updatingSettings=false;Log(L"UI_ERROR "+Error());}});
+    }catch(...){Log(L"DISPATCH_ERROR "+Error());}
+    for(auto const& view:volumeSnapshot)try{
+        if(auto host=view->Host())host.Dispatcher().RunAsync(core::CoreDispatcherPriority::Normal,[view,state,remove]{
+            try{if(remove)view->Detach();else view->Apply(*state);}
+            catch(...){Log(L"VOLUME_PANEL_ERROR "+Error());}
+        });
     }catch(...){Log(L"DISPATCH_ERROR "+Error());}
 }
 void Listen(){
@@ -480,7 +538,16 @@ struct Watcher:winrt::implements<Watcher,IVisualTreeServiceCallback2,winrt::non_
         try{
             if(mutation!=Add || stopping)return S_OK;
             wf::IInspectable obj{nullptr};winrt::check_hresult(diag->GetIInspectableFromHandle(element.Handle,reinterpret_cast<::IInspectable**>(winrt::put_abi(obj))));
-            auto f=obj.try_as<xaml::FrameworkElement>();if(!f || f.Name()!=L"FooterGrid")return S_OK;
+            auto f=obj.try_as<xaml::FrameworkElement>();if(!f)return S_OK;
+            if(f.Name()==L"MixerGroupTitle"){
+                auto weak=winrt::make_weak(f);
+                f.Dispatcher().RunAsync(core::CoreDispatcherPriority::Low,[weak]{
+                    try{if(auto mixer=weak.get();mixer && !stopping)AddVolumePanel(mixer);}
+                    catch(...){Log(L"VOLUME_PANEL_ERROR "+Error());}
+                });
+                return S_OK;
+            }
+            if(f.Name()!=L"FooterGrid")return S_OK;
             auto footer=obj.try_as<ctl::Grid>();if(!footer)return S_OK;
             auto weak=winrt::make_weak(footer);footer.Dispatcher().RunAsync(core::CoreDispatcherPriority::Normal,[weak]{
                 try{

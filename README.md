@@ -65,6 +65,11 @@ default to a remaining device if you uncheck it. Bluetooth can play on as many
 selected devices as Windows and the adapter can stream to at once. The delay can
 vary by speaker. Apps with their own explicit output follow that setting.
 
+Open **Sound output** (`Win + Ctrl + V`) to adjust each selected speaker in
+**Speaker volume**, above the Windows app mixer. Moving the Windows master
+slider scales the selected outputs proportionally. Outputs at the limit recover
+their relative level when you lower the master again.
+
 ## Requirements and compatibility
 
 - Windows 11 **24H2 or later**, running natively on x64. ARM64 is not supported.

@@ -15,7 +15,7 @@ viewport based on the current monitor's available work area.
 Named IPC objects include the user SID, session namespace, and protocol major
 version. Requests have sequence numbers; the UI displays backend-confirmed state.
 The shared protocol version is independent of the product's semantic version.
-Protocol v6 carries playback state for each output alongside the
+Protocol v7 carries playback state and volume for each output alongside the
 backend-confirmed language. The agent lock is shared with version 0.2.7 so two
 different panel DLLs cannot be loaded by concurrent agents. The native hook does not
 read language preferences from ShellHost's environment or local INI cache. Language
@@ -29,6 +29,12 @@ conversion and its own bounded queue. When it offers rate adjustment, its sample
 rate follows the queue depth to account for separate clocks. A render failure
 removes that output while the other render clients keep running. A default output
 change restarts capture on the new endpoint.
+
+The Sound output page places a native slider group above the mixer header when
+at least two outputs are selected. Sliders write only to their own endpoint.
+The agent identifies those writes with an event-context GUID. A Windows master
+volume change on the default output scales the selected endpoints using stored
+ratios. An individual volume change establishes a new balance.
 
 `build/language-ipc.exe`, built by `tests/build-language.cmd`, exercises the live
 agent with a client profile deliberately set to a different language. It restores

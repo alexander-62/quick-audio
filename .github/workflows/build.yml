@@ -40,6 +40,12 @@ jobs:
           call tests\build-mirror.cmd
           if errorlevel 1 exit /b 1
           build\mirror-test.exe
+      - name: Test proportional speaker volume
+        shell: cmd
+        run: |
+          call tests\build-volume.cmd
+          if errorlevel 1 exit /b 1
+          build\volume-test.exe
       - name: Build installer and portable package
         shell: pwsh
         run: ./scripts/package.ps1

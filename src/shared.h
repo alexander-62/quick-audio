@@ -11,8 +11,9 @@
 #include <cstring>
 #include "product.h"
 namespace qa {
-constexpr DWORD Magic=0x51415032, Version=6;
+constexpr DWORD Magic=0x51415032, Version=7;
 constexpr DWORD PlaybackCommand=11;
+constexpr DWORD VolumeCommand=12, VolumeUnavailable=101;
 enum class Playback : DWORD { Off, Connecting, Playing };
 constexpr size_t MaxDevices=64, IdSize=512, NameSize=256;
 constexpr CLSID TapClsid{0x05c1af10,0x9e71,0x4125,{0x85,0x12,0xb4,0xf4,0x1e,0x73,0x01,0x00}};
@@ -27,6 +28,7 @@ struct State {
     wchar_t defaults[2][3][IdSize];
     wchar_t status[384]; DWORD lastHresult;
     Playback outputs[MaxDevices];
+    DWORD volumes[MaxDevices];
 };
 template<size_t N> void Copy(wchar_t (&dest)[N],std::wstring const& s) { wcsncpy_s(dest,s.c_str(),_TRUNCATE); }
 inline std::wstring BaseName(DWORD version=Version) {

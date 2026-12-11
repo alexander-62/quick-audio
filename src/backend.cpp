@@ -17,6 +17,7 @@
 #include "manager.h"
 #include "mirror.h"
 #include "preferences.h"
+#include "volume.h"
 using namespace qa;
 // Undocumented Windows PolicyConfig: only SetDefaultEndpoint is used.
 // Its ten preceding methods preserve the verified COM vtable slot.
@@ -144,11 +145,12 @@ HRESULT WriteDiagnostics(State const& state){
 void Publish(Bus& bus,State const& audio) {
     if(!bus.Lock())return;
     auto const& old=*bus.state;
-    bool different=old.count[0]!=audio.count[0] || old.count[1]!=audio.count[1] || memcmp(old.devices,audio.devices,sizeof(old.devices)) || memcmp(old.defaults,audio.defaults,sizeof(old.defaults)) || wcscmp(old.status,audio.status) || old.completed!=audio.completed || old.syncCalls!=audio.syncCalls || old.autostart!=audio.autostart || old.language!=audio.language || old.lastHresult!=audio.lastHresult || memcmp(old.outputs,audio.outputs,sizeof(old.outputs));
+    bool different=old.count[0]!=audio.count[0] || old.count[1]!=audio.count[1] || memcmp(old.devices,audio.devices,sizeof(old.devices)) || memcmp(old.defaults,audio.defaults,sizeof(old.defaults)) || wcscmp(old.status,audio.status) || old.completed!=audio.completed || old.syncCalls!=audio.syncCalls || old.autostart!=audio.autostart || old.language!=audio.language || old.lastHresult!=audio.lastHresult || memcmp(old.outputs,audio.outputs,sizeof(old.outputs)) || memcmp(old.volumes,audio.volumes,sizeof(old.volumes));
     bus.state->count[0]=audio.count[0];bus.state->count[1]=audio.count[1];
     memcpy(bus.state->devices,audio.devices,sizeof(audio.devices));memcpy(bus.state->defaults,audio.defaults,sizeof(audio.defaults));
     Copy(bus.state->status,audio.status);bus.state->lastHresult=audio.lastHresult;bus.state->completed=audio.completed;bus.state->syncCalls=audio.syncCalls;bus.state->autostart=audio.autostart;bus.state->language=audio.language;
     memcpy(bus.state->outputs,audio.outputs,sizeof(audio.outputs));
+    memcpy(bus.state->volumes,audio.volumes,sizeof(audio.volumes));
     if(different)++bus.state->revision;bus.Unlock();if(different)SetEvent(bus.changed);
 }
 HRESULT Inject(DWORD pid,std::wstring const& dll) {
@@ -192,8 +194,10 @@ int Run() {
     {
         Audio audio(refresh);bool initialReport=true;std::wstring lastCatalog;auto currentStorage=std::make_unique<State>();auto& current=*currentStorage;bus.Snapshot(current);
         AudioMirror mirror;
+        OutputVolumes volumes;
         AudioMirror::Targets extraOutputs;
         auto playbackError=[] {return qa::Text(L"Не удалось включить или отключить этот выход. Проверьте подключение.",L"Could not change playback on this output. Check the connection.");};
+        auto volumeError=[] {return qa::Text(L"Не удалось изменить громкость. Проверьте подключение колонок.",L"Could not change volume. Check the speaker connections.");};
         auto toggleOutput=[&](std::wstring const& id,bool enable)->HRESULT{
             auto hr=audio.Ensure();
             if(FAILED(hr))return hr;
@@ -232,6 +236,10 @@ int Run() {
                     hr=toggleOutput(request.commandId,request.flow!=0);
                     Log(dir,L"PLAYBACK_SELECTION enabled="+std::to_wstring(request.flow!=0)+L" hr="+HresultText(hr));
                 }
+                else if(request.kind==VolumeCommand){
+                    volumes.ApplyChanges();
+                    hr=volumes.SetOne(request.commandId,request.flow);
+                }
                 else if(request.kind==2){
                     if(WritePrivateProfileStringW(L"Audio",L"SyncCalls",request.flow?L"1":L"0",SettingsFile().c_str()))current.syncCalls=request.flow?1:0;else hr=SettingsError();
                 }
@@ -254,6 +262,7 @@ int Run() {
                 if(FAILED(hr)){
                     auto message=qa::Text(L"Не удалось сохранить настройку. Попробуйте снова.",L"Could not save the setting. Try again.");
                     if(request.kind==1)message=qa::Text(L"Не удалось переключить устройство. Проверьте подключение и попробуйте снова.",L"Could not switch devices. Check the connection and try again.");
+                    if(request.kind==VolumeCommand)message=volumeError();
                     if(request.kind==PlaybackCommand){
                         message=hr==HRESULT_FROM_WIN32(ERROR_REQUEST_REFUSED)
                             ?qa::Text(L"Оставьте хотя бы один выход. Чтобы переключиться, сначала отметьте другой.",L"Keep one output selected. To switch, select another output first.")
@@ -267,6 +276,7 @@ int Run() {
             if(FAILED(hr)){current.lastHresult=hr;current.count[0]=current.count[1]=0;Copy(current.status,audio.settingsUnavailable?qa::Text(L"Не удалось прочитать файл настроек. Настройки не сброшены.",L"Could not read the settings file. Preferences have not been reset."):qa::Text(L"Аудиослужба недоступна. Повторяем подключение…",L"Audio service unavailable. Reconnecting…"));}
             else if(wcscmp(current.status,L"Аудиослужба недоступна. Повторяем подключение…")==0 || wcscmp(current.status,L"Audio service unavailable. Reconnecting…")==0 || wcscmp(current.status,L"Не удалось прочитать файл настроек. Настройки не сброшены.")==0 || wcscmp(current.status,L"Could not read the settings file. Preferences have not been reset.")==0){current.status[0]=0;current.lastHresult=0;}
             std::fill_n(current.outputs,MaxDevices,Playback::Off);
+            std::fill_n(current.volumes,MaxDevices,VolumeUnavailable);
             if(SUCCEEDED(hr)){
                 std::wstring source(current.defaults[eRender][eMultimedia]);
                 extraOutputs.erase(source);
@@ -292,12 +302,22 @@ int Run() {
                     }
                 }
                 results=mirror.Snapshot();
+                std::set<std::wstring> playing;
                 for(DWORD i=0;i<current.count[eRender];++i){
                     auto const& id=current.devices[eRender][i].id;
                     if(source==id)current.outputs[i]=Playback::Playing;
                     else if(auto entry=results.find(id);entry!=results.end())
                         current.outputs[i]=entry->second==S_OK?Playback::Playing:Playback::Connecting;
+                    if(current.outputs[i]==Playback::Playing)playing.emplace(id);
                 }
+                volumes.Bind(*audio.enumerator.get(),source,playing);
+                auto volumeResult=volumes.ApplyChanges();
+                if(FAILED(volumeResult)){
+                    current.lastHresult=volumeResult;
+                    Copy(current.status,volumeError());
+                    Log(dir,L"GROUP_VOLUME_FAILURE hr="+HresultText(volumeResult));
+                }
+                for(DWORD i=0;i<current.count[eRender];++i)current.volumes[i]=volumes.Percent(current.devices[eRender][i].id);
             }
             if(SUCCEEDED(hr)){
                 std::wstring catalog;
@@ -308,8 +328,10 @@ int Run() {
                 }
             }
             Publish(bus,current);
-            HANDLE events[]{bus.stop,bus.command,refresh,mirror.Changed()};
-            auto reason=WaitForMultipleObjects(mirror.Changed()?4:3,events,FALSE,5000);
+            HANDLE wait[5]{bus.stop,bus.command,refresh};DWORD eventCount=3;
+            if(auto event=mirror.Changed())wait[eventCount++]=event;
+            if(auto event=volumes.Changed())wait[eventCount++]=event;
+            auto reason=WaitForMultipleObjects(eventCount,wait,FALSE,5000);
             if(reason==WAIT_OBJECT_0+2){if(WaitForSingleObject(bus.stop,150)==WAIT_OBJECT_0)break;ResetEvent(refresh);}
         }
     }

@@ -142,3 +142,12 @@ mirroring target.
 5. Record a track of isolated clicks with an external recorder near the speakers.
    Compare acoustic separation at the start and after 30 minutes. Include a
    pause/resume and, for Bluetooth headsets with a mic, entering and leaving a call.
+
+## Speaker volume in the sound-output mixer
+
+Run `tests/build-volume.cmd` and `build/volume-test.exe` for ratio, saturation
+and zero-level recovery checks. Select two speakers, open `Win + Ctrl + V`, and
+check that the speaker sliders appear above the Windows app mixer. Give the
+speakers different levels, then move each slider and verify that the other keeps
+its level. Move the Windows master and compare both levels to the same scaling
+factor. Uncheck a speaker and verify that the remaining device retains its level.
