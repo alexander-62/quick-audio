@@ -67,6 +67,7 @@ struct View:std::enable_shared_from_this<View>{
     Section sections[2];ctl::CheckBox sync{nullptr};ctl::TextBlock status{nullptr},outputFeedback{nullptr};ctl::ProgressRing progress{nullptr};
     ctl::Button settingsButton{nullptr};ctl::ScrollViewer devicesScroll{nullptr},settingsScroll{nullptr};ctl::CheckBox startup{nullptr};ctl::StackPanel settingsItems[2]{nullptr,nullptr};std::vector<SettingRow> settingRows[2];
     ctl::ComboBox language{nullptr};qa::Language builtLanguage=qa::LanguageMode();
+    ctl::Button refreshDevices{nullptr};ctl::TextBlock refreshResult{nullptr};
     ctl::RowDefinition extraRow{nullptr},nativeTiles{nullptr};
     winrt::event_token layoutToken{};
     double nativeGridHeight=0.0,nativeTilesHeight=0.0;
@@ -75,7 +76,7 @@ struct View:std::enable_shared_from_this<View>{
     std::vector<std::pair<winrt::weak_ref<xaml::FrameworkElement>,int>> shifted;
     std::vector<std::pair<winrt::weak_ref<xaml::FrameworkElement>,wf::IInspectable>> heights;
     std::shared_ptr<qa::State> latest;
-    unsigned long long outputRequest=0;
+    unsigned long long outputRequest=0, refreshRequest=0;
     bool updating=false,updatingSettings=false,settingsOpen=false,detached=false;
     std::wstring token;
     void Feedback(bool busy,std::wstring const& error=L""){
@@ -142,6 +143,26 @@ struct View:std::enable_shared_from_this<View>{
         auto title=Label(L"QuickAudio " QA_VERSION_W,15);title.FontWeight({600});title.VerticalAlignment(xaml::VerticalAlignment::Center);ctl::Grid::SetColumn(title,1);heading.Children().Append(title);settingsPage.Children().Append(heading);
         settingsScroll=ctl::ScrollViewer();ConfigureScroll(settingsScroll);
         ctl::StackPanel groups;groups.Spacing(6);settingsScroll.Content(groups);settingsPage.Children().Append(settingsScroll);
+        refreshDevices=ctl::Button();
+        refreshDevices.Content(winrt::box_value(qa::Text(L"Обновить список устройств",L"Refresh device list")));
+        refreshDevices.FontSize(13);
+        refreshDevices.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
+        xaml::Automation::AutomationProperties::SetAutomationId(refreshDevices,L"QuickAudioRefreshDevices");
+        groups.Children().Append(refreshDevices);
+        refreshResult=Label(L"",12);
+        refreshResult.TextWrapping(xaml::TextWrapping::Wrap);
+        refreshResult.Visibility(xaml::Visibility::Collapsed);
+        xaml::Automation::AutomationProperties::SetLiveSetting(refreshResult,peers::AutomationLiveSetting::Polite);
+        groups.Children().Append(refreshResult);
+        refreshDevices.Click([weak](wf::IInspectable const&,xaml::RoutedEventArgs const&){
+            if(auto self=weak.lock()){
+                bool sent=self->Request(qa::RefreshDevicesCommand,0,L"",L"",&self->refreshRequest);
+                self->refreshDevices.IsEnabled(!sent);
+                self->refreshResult.Text(sent?qa::Text(L"Обновляем список…",L"Refreshing devices…"):
+                    qa::Text(L"Подождите завершения текущего действия.",L"Wait for the current action to finish."));
+                self->refreshResult.Visibility(xaml::Visibility::Visible);
+            }
+        });
         sync=ctl::CheckBox();sync.Content(winrt::box_value(qa::Text(L"Также для звонков",L"Also for calls")));sync.FontSize(13);sync.MinHeight(32);
         ctl::ToolTipService::SetToolTip(sync,winrt::box_value(qa::Text(L"При выборе менять также устройство связи, используемое приложениями для звонков.",L"Also change the communications device used by calling apps.")));
         sync.Checked([weak](wf::IInspectable const&,xaml::RoutedEventArgs const&){if(auto self=weak.lock())if(!self->updating)self->Request(2,1,L"");});
@@ -165,6 +186,18 @@ struct View:std::enable_shared_from_this<View>{
     }
     void UpdateSettings(qa::State const& state,bool busy){
         updatingSettings=true;auto weak=weak_from_this();
+        refreshDevices.IsEnabled(!busy && !refreshRequest);
+        if(refreshRequest && state.completed>=refreshRequest){
+            refreshRequest=0;
+            refreshDevices.IsEnabled(!busy);
+            refreshResult.Text(state.lastHresult?state.status:
+                qa::Text(L"Список устройств обновлён.",L"Device list refreshed."));
+            refreshResult.Visibility(xaml::Visibility::Visible);
+            if(peers::AutomationPeer::ListenerExists(peers::AutomationEvents::LiveRegionChanged)){
+                if(auto peer=peers::FrameworkElementAutomationPeer::CreatePeerForElement(refreshResult))
+                    peer.RaiseAutomationEvent(peers::AutomationEvents::LiveRegionChanged);
+            }
+        }
         for(DWORD f=0;f<2;++f){
             auto& rows=settingRows[f];bool rebuild=rows.size()!=state.count[f];
             if(!rebuild)for(DWORD i=0;i<state.count[f];++i)if(wcscmp(rows[i].device.id,state.devices[f][i].id) || wcscmp(rows[i].device.name,state.devices[f][i].name)){rebuild=true;break;}
@@ -486,7 +519,7 @@ struct View:std::enable_shared_from_this<View>{
                 for(auto& entry:heights)if(auto f=entry.first.get()){if(entry.second==xaml::DependencyProperty::UnsetValue())f.ClearValue(xaml::FrameworkElement::HeightProperty());else f.SetValue(xaml::FrameworkElement::HeightProperty(),entry.second);}
                 grid.InvalidateMeasure();
             }
-            settingsPage=nullptr;devicesPage=nullptr;settingsScroll=nullptr;startup=nullptr;language=nullptr;settingsButton=nullptr;for(int f=0;f<2;++f){settingRows[f].clear();settingsItems[f]=nullptr;}
+            settingsPage=nullptr;devicesPage=nullptr;settingsScroll=nullptr;startup=nullptr;language=nullptr;settingsButton=nullptr;refreshDevices=nullptr;refreshResult=nullptr;for(int f=0;f<2;++f){settingRows[f].clear();settingsItems[f]=nullptr;}
             panel=nullptr;content=nullptr;devicesScroll=nullptr;for(auto& s:sections){s.rows.clear();s.items=nullptr;s.empty=nullptr;}sync=nullptr;status=nullptr;outputFeedback=nullptr;progress=nullptr;
             Log(L"UI_REMOVED nativeLayoutRestored=1");
         }catch(...){Log(L"DETACH_ERROR "+Error());}

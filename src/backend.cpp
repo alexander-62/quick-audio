@@ -229,6 +229,7 @@ int Run() {
         };
         while(WaitForSingleObject(bus.stop,0)!=WAIT_OBJECT_0){
             auto requestStorage=std::make_unique<State>();auto& request=*requestStorage;if(!bus.Snapshot(request)){Sleep(100);continue;}
+            bool manualRefresh=request.request>current.completed && request.kind==RefreshDevicesCommand;
             if(request.request>current.completed){
                 HRESULT hr=S_OK;current.status[0]=0;
                 if(request.kind==1){if(request.flow==eRender)mirror.Stop();hr=audio.Switch(request.flow,request.commandId,current.syncCalls!=0);Log(dir,L"SWITCH flow="+std::to_wstring(request.flow)+L" id="+request.commandId+L" sync="+std::to_wstring(current.syncCalls)+L" hr="+HresultText(hr));}
@@ -240,6 +241,7 @@ int Run() {
                     volumes.ApplyChanges();
                     hr=volumes.SetOne(request.commandId,request.flow);
                 }
+                else if(manualRefresh){audio.Reset();}
                 else if(request.kind==2){
                     if(WritePrivateProfileStringW(L"Audio",L"SyncCalls",request.flow?L"1":L"0",SettingsFile().c_str()))current.syncCalls=request.flow?1:0;else hr=SettingsError();
                 }
@@ -275,6 +277,7 @@ int Run() {
             current.autostart=StartupEnabled()?1:0;
             if(FAILED(hr)){current.lastHresult=hr;current.count[0]=current.count[1]=0;Copy(current.status,audio.settingsUnavailable?qa::Text(L"Не удалось прочитать файл настроек. Настройки не сброшены.",L"Could not read the settings file. Preferences have not been reset."):qa::Text(L"Аудиослужба недоступна. Повторяем подключение…",L"Audio service unavailable. Reconnecting…"));}
             else if(wcscmp(current.status,L"Аудиослужба недоступна. Повторяем подключение…")==0 || wcscmp(current.status,L"Audio service unavailable. Reconnecting…")==0 || wcscmp(current.status,L"Не удалось прочитать файл настроек. Настройки не сброшены.")==0 || wcscmp(current.status,L"Could not read the settings file. Preferences have not been reset.")==0){current.status[0]=0;current.lastHresult=0;}
+            if(manualRefresh)Log(dir,L"DEVICE_REFRESH hr="+HresultText(hr)+L" outputs="+std::to_wstring(current.count[eRender])+L" microphones="+std::to_wstring(current.count[eCapture]));
             std::fill_n(current.outputs,MaxDevices,Playback::Off);
             std::fill_n(current.volumes,MaxDevices,VolumeUnavailable);
             if(SUCCEEDED(hr)){

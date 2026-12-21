@@ -134,6 +134,11 @@ monitor, and check that opening QuickAudio settings keeps the tile row visible.
 Start media playback and reopen Win + A with the media card shown. Verify device
 rows remain visible and scrollable as the card appears and disappears.
 
+Connect or disconnect a Bluetooth audio device, then use **Refresh device list**
+from QuickAudio settings. Compare the output and microphone lists with the active
+devices in Windows Sound settings. Verify QuickAudio confirms the scan and
+preserves device aliases, visibility settings and existing active routes.
+
 1. Connect the outputs in Windows. Test two Bluetooth devices, a mixed
    wired/Bluetooth pair, and at least three simultaneous outputs. Confirm that
    Windows and the adapter can stream to the Bluetooth devices concurrently.

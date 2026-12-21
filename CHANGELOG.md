@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0 — 2026-12-21
+
+- Select several Windows audio outputs with checkboxes in Win+A, including compatible Bluetooth speakers.
+- Adjust selected speakers individually on the Sound output page. The Windows master slider scales their levels proportionally.
+- Scroll outputs and microphones in one compact list while keeping the native Quick Settings tiles visible.
+- Refresh the Windows list of active outputs and microphones from QuickAudio settings.
+
 ## 0.2.7 — 2026-10-13
 
 - Reject missing settings paths instead of falling back to a relative settings.ini.
